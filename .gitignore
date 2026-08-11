@@ -1,0 +1,14 @@
+# Credentials
+.env
+
+# Python
+__pycache__/
+*.pyc
+
+# Excluded directories (design docs, personal notes)
+issues/
+learning-records/
+reference/
+
+# Excluded files
+DEPLOY.md

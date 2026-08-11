@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 1: The Architecture — WhatsApp Financial Tracker</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>
+  <span class="lesson-num">Lesson 0001</span>
+  The Whole Stack, One Page
+</h1>
+
+<p>
+  Before writing a single line of code, you need to see the whole machine.
+  This lesson gives you the architecture overview: what pieces exist,
+  why each was chosen, and how a WhatsApp message turns into a database row.
+</p>
+
+<h2>The Stack at a Glance</h2>
+
+<div class="arch-diagram">
+  <div class="arch-box">
+    <div class="label">Entry Point</div>
+    <div class="name">WhatsApp Cloud API</div>
+    <div class="desc">Meta&rsquo;s hosted API. Forwards your WhatsApp messages to a webhook URL. Free for first 1,000 conversations/month.</div>
+  </div>
+
+  <div class="arch-box">
+    <div class="label">Webhook Handler</div>
+    <div class="name">Python + FastAPI</div>
+    <div class="desc">A tiny web server that receives messages, parses cashflow data, and responds. The &ldquo;brain&rdquo; of the bot.</div>
+  </div>
+
+  <div class="arch-box">
+    <div class="label">Runtime</div>
+    <div class="name">Google Cloud Run</div>
+    <div class="desc">Serverless containers. Your Python code runs only when messages arrive. Free tier: 2 million requests/month. Has regions in Singapore and Jakarta.</div>
+  </div>
+
+  <div class="arch-box">
+    <div class="label">Database</div>
+    <div class="name">Supabase</div>
+    <div class="desc">Managed PostgreSQL. Stores every transaction. Free tier: 500 MB, unlimited API calls. No database administration required.</div>
+  </div>
+</div>
+
+<h2>Why This Stack?</h2>
+
+<p>
+  Every choice answers one question: <em>what is the simplest thing that works for a single user in Southeast Asia?</em>
+</p>
+
+<ul>
+  <li>
+    <strong>WhatsApp Cloud API</strong> over a BSP like Twilio &mdash; fewer moving parts, no middleman markup.
+    Meta hosts the API; you just register a phone number and set a webhook URL.
+  </li>
+  <li>
+    <strong>Google Cloud Run</strong> over AWS Lambda or a VPS &mdash;
+    Cloud Run handles HTTP natively (no API Gateway needed), scales to zero (free when idle),
+    and has the closest region to you (Singapore, Jakarta).
+  </li>
+  <li>
+    <strong>Supabase</strong> over Google Sheets or SQLite &mdash;
+    Google Sheets is simpler but not a real database (no queries, no structure).
+    Supabase gives you a proper SQL database with zero administration, and the free tier is generous.
+  </li>
+  <li>
+    <strong>FastAPI</strong> over Flask &mdash;
+    FastAPI has automatic request validation (Pydantic), async support if we need it,
+    and excellent documentation. The API shape is near-identical to Flask for our needs.
+  </li>
+</ul>
+
+<h2>The Life of a Message</h2>
+
+<p>You send a WhatsApp message. Here is what happens next:</p>
+
+<div class="flow">
+  <span class="flow-step">WhatsApp</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">Meta&rsquo;s servers</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">POST to webhook</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">Cloud Run</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">FastAPI handler</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">Parse &amp; store</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">Supabase</span>
+  <span class="flow-arrow">&#8594;</span>
+  <span class="flow-step">Reply to WhatsApp</span>
+</div>
+
+<ol class="step">
+  <li>
+    <strong>You message the bot.</strong> Type &ldquo;<code>150 lunch at hawker</code>&rdquo; and hit send.
+  </li>
+  <li>
+    <strong>Meta&rsquo;s servers receive it</strong> and forward it as an HTTP POST to your
+    registered webhook URL (your Cloud Run service).
+  </li>
+  <li>
+    <strong>Cloud Run wakes up</strong> your Python service (cold start: ~1 second).
+    FastAPI receives the JSON payload with your message text.
+  </li>
+  <li>
+    <strong>Your handler parses the message:</strong> splits on whitespace,
+    extracts the amount (<code>150</code>), the category (<code>lunch → food</code>),
+    and any note (<code>at hawker</code>).
+  </li>
+  <li>
+    <strong>Writes to Supabase:</strong> a row in the <code>transactions</code> table with
+    timestamp, amount, category, and note.
+  </li>
+  <li>
+    <strong>Replies to you:</strong> &ldquo;<code>Recorded: Rp 150,000 (Food) 🍜</code>&rdquo;
+    by calling the WhatsApp Cloud API send-message endpoint.
+  </li>
+</ol>
+
+<h2>Two Kinds of API Calls</h2>
+
+<div class="callout">
+  <strong>Incoming webhook (Meta &rarr; you):</strong> Meta POSTs to your URL when you send a message.
+  This is the one you don&rsquo;t control &mdash; you just listen.
+</div>
+
+<div class="callout">
+  <strong>Outgoing API call (you &rarr; Meta):</strong> You POST to <code>graph.facebook.com/v22.0/...</code>
+  to send a reply. This is the one you initiate from your Python code.
+</div>
+
+<h2>The Database Shape</h2>
+
+<p>We keep it dead simple. One table:</p>
+
+<pre><code>transactions
+├── id          (auto-generated UUID)
+├── created_at  (timestamp with timezone, default now)
+├── amount      (integer &#x2014; store as smallest unit, e.g. rupiah)
+├── category    (text &#x2014; &#x201C;food&#x201D;, &#x201C;transport&#x201D;, &#x201C;groceries&#x201D;, etc.)
+├── note        (text, nullable &#x2014; whatever came after the category)
+└── message_id  (text &#x2014; the WhatsApp message ID, for deduplication)
+</code></pre>
+
+<div class="callout warn">
+  <strong>Store amounts as integers</strong> (smallest currency unit), never floats.
+  Rp 150,000 becomes <code>150000</code> in the database.
+  Floating-point math with money causes rounding errors you will regret.
+</div>
+
+<h2>Quiz: Lock It In</h2>
+
+<div class="quiz">
+  <div class="quiz-q" id="q1">
+    <div class="question">Q1: When you send a WhatsApp message to the bot, who initiates the HTTP request that hits your Python code?</div>
+    <div class="options">
+      <button onclick="check(this, 'incorrect', 'q1')">Your phone directly calls your Cloud Run URL</button>
+      <button onclick="check(this, 'correct', 'q1')">Meta&rsquo;s servers forward the message as a POST to your webhook</button>
+      <button onclick="check(this, 'incorrect', 'q1')">Your Python code polls Meta&rsquo;s API every few seconds</button>
+    </div>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="quiz-q" id="q2">
+    <div class="question">Q2: Why store amounts as integers (e.g. <code>150000</code>) instead of decimals (e.g. <code>1500.00</code>)?</div>
+    <div class="options">
+      <button onclick="check(this, 'incorrect', 'q2')">Integers use less disk space</button>
+      <button onclick="check(this, 'correct', 'q2')">Floating-point math causes rounding errors with financial data</button>
+      <button onclick="check(this, 'incorrect', 'q2')">PostgreSQL cannot store decimal types</button>
+    </div>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="quiz-q" id="q3">
+    <div class="question">Q3: Why Cloud Run instead of a VPS for this project?</div>
+    <div class="options">
+      <button onclick="check(this, 'incorrect', 'q3')">VPSes cannot run Python</button>
+      <button onclick="check(this, 'correct', 'q3')">Cloud Run scales to zero when idle, so you pay nothing between messages</button>
+      <button onclick="check(this, 'incorrect', 'q3')">WhatsApp requires Google Cloud specifically</button>
+    </div>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+</div>
+
+<h2>What You Just Learned</h2>
+
+<ul>
+  <li>The four pieces of the stack and what each does</li>
+  <li>How a WhatsApp message flows through the system end-to-end</li>
+  <li>The difference between incoming webhooks and outgoing API calls</li>
+  <li>The one-table database design for tracking cashflow</li>
+  <li>Why we store money as integers</li>
+</ul>
+
+<h2>Recommended Watch/Read</h2>
+
+<p>
+  <a href="https://developers.facebook.com/docs/whatsapp/cloud-api/overview">WhatsApp Cloud API Overview &mdash; Meta for Developers</a>
+  (15-minute read). Skim the first four sections to ground the architecture in the official docs.
+  Don&rsquo;t try to set anything up yet.
+</p>
+
+<div class="next-up">
+  <h3>Next: Set Up WhatsApp</h3>
+  <p>
+    In the next lesson, you&rsquo;ll create a Meta developer account, register a phone number,
+    and send your first test message from the browser. That&rsquo;s lesson
+    <a href="0002-whatsapp-setup.html">0002-whatsapp-setup.html</a>.
+  </p>
+  <p style="margin-top:0.6rem;">
+    <a href="../reference/stack-reference.html">Stack Reference (cheat sheet) &rarr;</a>
+  </p>
+</div>
+
+<footer>
+  <p>
+    <strong>Stuck? Confused?</strong> Ask me a follow-up question.
+    I&rsquo;m your teacher in this workspace &mdash; use me to clarify anything unclear.
+  </p>
+  <p style="margin-top:0.5rem;">
+    <a href="../MISSION.md">Mission</a> &middot;
+    <a href="../RESOURCES.md">Resources</a> &middot;
+    <a href="../reference/stack-reference.html">Stack Reference</a>
+  </p>
+</footer>
+
+<script>
+function check(btn, result, qid) {
+  const fb = document.getElementById(qid + '-fb');
+  fb.className = 'feedback ' + result;
+  if (result === 'correct') {
+    fb.textContent = 'Correct!';
+  } else {
+    fb.textContent = 'Not quite. Try the other options.';
+  }
+}
+</script>
+
+</body>
+</html>
