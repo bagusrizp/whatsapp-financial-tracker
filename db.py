@@ -29,8 +29,9 @@ def pocket_balance(supabase: Client, pocket: str) -> int:
 
 
 def pocket_money(supabase: Client, start=None, end=None) -> int:
-    """Compute pocket money: income − savings_alloc − expenses + savings_withdrawals."""
-    q = supabase.table("transactions").select("type, amount")
+    """Compute pocket money: income − savings_alloc − expenses + savings_withdrawals.
+    Initial-balance savings are historical and do not reduce pocket money."""
+    q = supabase.table("transactions").select("type, amount, description")
     if start:
         q = q.gte("created_at", start.isoformat())
     if end:
@@ -40,6 +41,8 @@ def pocket_money(supabase: Client, start=None, end=None) -> int:
     total = 0
     for r in rows.data:
         t, a = r["type"], r["amount"]
+        if r["description"] == "[initial balance]":
+            continue
         if t == "income":
             total += a
         elif t in ("savings_allocation", "expense"):
