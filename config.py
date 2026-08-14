@@ -87,8 +87,10 @@ HELP_TEXT = """💰 *Finance Tracker*
 `report pocket` — pocket money
 `report juli` — month filter
 `report food this week`
-
 *Setup:*
 `init personal:5jt marriage:3jt`
+
+*Reset:*
+`reset` — delete all records
 
 *Menu:* `menu` / `help`"""

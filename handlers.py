@@ -244,6 +244,12 @@ async def handle_init(supabase: Client, user_id: str, wamid: str, text: str) -> 
 
     return "Initial balances set:\n" + "\n".join(f"  • {r}" for r in results)
 
+async def handle_reset(supabase: Client, user_id: str, wamid: str, text: str) -> str:
+    """Delete all transactions.  Used to wipe test data and start fresh."""
+    supabase.table("transactions").delete().neq(
+        "id", "00000000-0000-0000-0000-000000000000"
+    ).execute()
+    return "All records deleted. You are starting fresh."
 
 # ---------------------------------------------------------------------------
 # Command dispatch table
@@ -269,8 +275,9 @@ COMMAND_MAP: dict[str, object] = {
     "help":         None,
     "bantuan":      None,
     "init":         handle_init,
+    "reset":        handle_reset,
+    "hapus":        handle_reset,
 }
-
 
 async def process_message(supabase: Client, user_id: str, wamid: str, body: str) -> str:
     """Parse the first word as a command, then dispatch to the matching handler.
