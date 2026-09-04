@@ -28,12 +28,11 @@ def pocket_balance(supabase: Client, pocket: str) -> int:
     return bal
 
 
-def pocket_money(supabase: Client, start=None, end=None) -> int:
+def pocket_money(supabase: Client, end=None) -> int:
     """Compute pocket money: income − savings_alloc − expenses + savings_withdrawals.
+    Balance is cumulative as of `end`: leftover carries into later months.
     Initial-balance savings are historical and do not reduce pocket money."""
     q = supabase.table("transactions").select("type, amount, description")
-    if start:
-        q = q.gte("created_at", start.isoformat())
     if end:
         q = q.lt("created_at", end.isoformat())
     rows = q.execute()

@@ -112,7 +112,7 @@ ringkasan [scope] [time]
 
 **No scope, default month** — shows everything:
 ```
-report        → All categories + income + savings + pocket money for this month
+report        → Categories + income for this month; pocket money = available balance (leftover carries forward)
 laporan       → (same in Bahasa)
 ```
 
@@ -132,6 +132,8 @@ report personal          → "Personal saving: Rp 8.200.000"
 report pocket            → "Pocket money left: Rp 800.000"
 laporan saku             → (same in Bahasa)
 ```
+Pocket money is a running balance: cumulative as of the report end.
+Leftover from earlier months carries forward into the current month.
 
 **Time filters** — combine with scope:
 ```

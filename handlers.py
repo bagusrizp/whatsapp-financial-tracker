@@ -140,7 +140,7 @@ async def handle_report(supabase: Client, user_id: str, wamid: str, text: str) -
 
     # Pocket money scope
     if text.lower() in ("pocket", "saku"):
-        pm = pocket_money(supabase, start, end)
+        pm = pocket_money(supabase, end)
         return f"Pocket money: Rp {format_rupiah(pm)}"
 
     # Single category scope (expense)
@@ -191,7 +191,7 @@ async def handle_report(supabase: Client, user_id: str, wamid: str, text: str) -
         bal = pocket_balance(supabase, pocket_name)
         lines.append(f"*{pocket_name.title()}:* Rp {format_rupiah(bal)}")
 
-    pm = pocket_money(supabase, start, end)
+    pm = pocket_money(supabase, end)
     lines.append(f"*Pocket money:* Rp {format_rupiah(pm)}")
 
     return "\n".join(lines)
