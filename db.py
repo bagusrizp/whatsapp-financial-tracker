@@ -1,7 +1,11 @@
 """
-Supabase database operations: client factory, balance queries, summaries.
+Supabase client factory and identity lookups.
+
+The users table and the global WAMID dedupe live here. Transaction queries
+live in ledger.py.
 """
 import os
+
 from supabase import create_client, Client
 
 
@@ -10,79 +14,79 @@ def get_supabase() -> Client:
     return create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
 
 
-def pocket_balance(supabase: Client, pocket: str) -> int:
-    """Compute the current balance of one savings pocket."""
+def find_user(supabase: Client, whatsapp_number: str) -> dict | None:
+    """Return the user row for a digits-only WhatsApp number, or None."""
     rows = (
-        supabase.table("transactions")
-        .select("type, amount")
-        .eq("category", pocket)
-        .in_("type", ["savings_allocation", "savings_withdrawal"])
+        supabase.table("users")
+        .select("*")
+        .eq("whatsapp_number", whatsapp_number)
+        .limit(1)
         .execute()
     )
-    bal = 0
-    for r in rows.data:
-        if r["type"] == "savings_allocation":
-            bal += r["amount"]
-        else:
-            bal -= r["amount"]
-    return bal
+    return rows.data[0] if rows.data else None
 
 
-def pocket_money(supabase: Client, end=None) -> int:
-    """Compute pocket money: income − savings_alloc − expenses + savings_withdrawals.
-    Balance is cumulative as of `end`: leftover carries into later months.
-    Initial-balance savings are historical and do not reduce pocket money."""
-    q = supabase.table("transactions").select("type, amount, description")
-    if end:
-        q = q.lt("created_at", end.isoformat())
-    rows = q.execute()
-
-    total = 0
-    for r in rows.data:
-        t, a = r["type"], r["amount"]
-        if r["description"] == "[initial balance]":
-            continue
-        if t == "income":
-            total += a
-        elif t in ("savings_allocation", "expense"):
-            total -= a
-        elif t == "savings_withdrawal":
-            total += a
-    return total
-
-
-def category_summary(
-    supabase: Client, category: str, start=None, end=None
-) -> tuple[int, int]:
-    """Return (total_amount, transaction_count) for one category."""
-    q = supabase.table("transactions").select("amount").eq("category", category)
-    if start:
-        q = q.gte("created_at", start.isoformat())
-    if end:
-        q = q.lt("created_at", end.isoformat())
-    rows = q.execute()
-    total = sum(r["amount"] for r in rows.data)
-    return total, len(rows.data)
-
-
-def all_category_summary(
-    supabase: Client, tx_type: str, start=None, end=None
-) -> dict[str, tuple[int, int]]:
-    """Return {category: (total, count)} for all categories of a given type."""
-    q = (
-        supabase.table("transactions")
-        .select("category, amount")
-        .eq("type", tx_type)
+def create_user(
+    supabase: Client, whatsapp_number: str, display_name: str | None
+) -> dict:
+    """Insert a new user and return the row."""
+    rows = (
+        supabase.table("users")
+        .insert({
+            "whatsapp_number": whatsapp_number,
+            "display_name": display_name,
+        })
+        .select("*")
+        .execute()
     )
-    if start:
-        q = q.gte("created_at", start.isoformat())
-    if end:
-        q = q.lt("created_at", end.isoformat())
-    rows = q.execute()
+    return rows.data[0]
 
-    result: dict[str, tuple[int, int]] = {}
-    for r in rows.data:
-        cat = r["category"]
-        prev_total, prev_count = result.get(cat, (0, 0))
-        result[cat] = (prev_total + r["amount"], prev_count + 1)
-    return result
+
+def list_users(supabase: Client) -> list[dict]:
+    """Return every user, oldest first."""
+    rows = (
+        supabase.table("users")
+        .select(
+            "id, whatsapp_number, display_name, role, created_at, "
+            "disabled_at, disabled_reason"
+        )
+        .order("created_at")
+        .execute()
+    )
+    return rows.data
+
+
+def disabled_users_before(supabase: Client, cutoff_iso: str) -> list[dict]:
+    """Return users whose disable flag is older than the cutoff."""
+    rows = (
+        supabase.table("users")
+        .select(
+            "id, whatsapp_number, display_name, role, created_at, "
+            "disabled_at, disabled_reason"
+        )
+        .lt("disabled_at", cutoff_iso)
+        .execute()
+    )
+    return rows.data
+
+
+def update_user(supabase: Client, user_id: str, values: dict) -> None:
+    """Update one user row."""
+    supabase.table("users").update(values).eq("id", user_id).execute()
+
+
+def delete_user(supabase: Client, user_id: str) -> None:
+    """Delete one user row. Callers delete child rows first."""
+    supabase.table("users").delete().eq("id", user_id).execute()
+
+
+def message_seen(supabase: Client, wamid: str) -> bool:
+    """Return True when a transaction already stores this WAMID."""
+    rows = (
+        supabase.table("transactions")
+        .select("id")
+        .eq("wamid", wamid)
+        .limit(1)
+        .execute()
+    )
+    return bool(rows.data)

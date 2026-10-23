@@ -1,26 +1,64 @@
 """
-Command handlers: each WhatsApp command maps to one async handler function.
-All handlers receive (supabase, user_id, wamid, remaining_text) and return a reply string.
+Command handlers and the per-message dispatcher.
+
+Every normal handler receives a Ledger. It cannot query another user's rows.
+Owner commands live in access.py.
 """
+import re
 from datetime import datetime
 
 from supabase import Client
 
+import access
+import db
 from config import (
-    WATZ, EXPENSE_ALIASES, INCOME_ALIASES, POCKET_ALIASES, HELP_TEXT,
+    WATZ, EXPENSE_ALIASES, INCOME_ALIASES,
+    HELP_TEXT, HELP_TEXT_ID, ADMIN_HELP_TEXT, ADMIN_HELP_TEXT_ID,
+    REFUSAL_TEXT, ALREADY_REGISTERED_TEXT, UNKNOWN_COMMAND_TEXT,
 )
+from ledger import Ledger
 from parser import (
-    extract_amount, match_expense_category, match_income_category, match_pocket,
+    extract_amount, match_expense_category, match_income_category,
     format_rupiah, parse_time_filter, time_label,
 )
-from db import pocket_balance, pocket_money, category_summary, all_category_summary
+
+POCKET_NAME_RE = re.compile(r"^[a-z0-9_]{1,20}$")
+POCKET_USAGE = (
+    "Usage: `pocket add travel liburan, trip` / "
+    "`pocket rename travel trip` / `pocket remove travel`"
+)
+
+
+def _count_label(count: int, word: str) -> str:
+    """Return '1 transaction' or '2 transactions'."""
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def _pocket_list(ledger: Ledger) -> str:
+    """Return the caller's pocket names, or the make-one hint."""
+    pockets = ledger.pockets()
+    if not pockets:
+        return "You have no pockets yet. Make one with: `pocket add travel`"
+    return "Your pockets: " + ", ".join(p["name"] for p in pockets)
+
+
+def _pocket_balances(ledger: Ledger) -> str:
+    """Return one balance line per pocket, or the make-one hint."""
+    pockets = ledger.pockets()
+    if not pockets:
+        return "You have no pockets yet. Make one with: `pocket add travel`"
+    lines = []
+    for pocket in pockets:
+        balance = ledger.pocket_balance(pocket["name"])
+        lines.append(f"*{pocket['name'].title()}:* Rp {format_rupiah(balance)}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
 # Individual command handlers
 # ---------------------------------------------------------------------------
 
-async def handle_expense(supabase: Client, user_id: str, wamid: str, text: str) -> str:
+async def handle_expense(ledger: Ledger, wamid: str, text: str) -> str:
     """Log an expense: amount + category + optional description."""
     amount, text = extract_amount(text)
     if amount is None:
@@ -28,24 +66,17 @@ async def handle_expense(supabase: Client, user_id: str, wamid: str, text: str) 
 
     category, text = match_expense_category(text)
     if category is None:
-        cats = ", ".join(EXPENSE_ALIASES.keys())
-        return f"I don't recognize that category. Categories: {cats}"
+        categories = ", ".join(EXPENSE_ALIASES.keys())
+        return f"I don't recognize that category. Categories: {categories}"
 
     description = text.strip() or None
+    ledger.add("expense", amount, category, wamid, description)
 
-    supabase.table("transactions").insert({
-        "type": "expense",
-        "amount": amount,
-        "category": category,
-        "description": description,
-        "wamid": wamid,
-    }).execute()
-
-    desc = f" — {description}" if description else ""
-    return f"Logged: Rp {format_rupiah(amount)} → {category.title()}{desc}"
+    suffix = f" — {description}" if description else ""
+    return f"Logged: Rp {format_rupiah(amount)} → {category.title()}{suffix}"
 
 
-async def handle_income(supabase: Client, user_id: str, wamid: str, text: str) -> str:
+async def handle_income(ledger: Ledger, wamid: str, text: str) -> str:
     """Log income: amount + source category + optional description."""
     amount, text = extract_amount(text)
     if amount is None:
@@ -53,203 +84,365 @@ async def handle_income(supabase: Client, user_id: str, wamid: str, text: str) -
 
     category, text = match_income_category(text)
     if category is None:
-        cats = ", ".join(INCOME_ALIASES.keys())
-        return f"I don't recognize that income source. Sources: {cats}"
+        categories = ", ".join(INCOME_ALIASES.keys())
+        return f"I don't recognize that income source. Sources: {categories}"
 
     description = text.strip() or None
+    ledger.add("income", amount, category, wamid, description)
 
-    supabase.table("transactions").insert({
-        "type": "income",
-        "amount": amount,
-        "category": category,
-        "description": description,
-        "wamid": wamid,
-    }).execute()
-
-    desc = f" — {description}" if description else ""
-    return f"Logged: Rp {format_rupiah(amount)} → {category.title()}{desc}"
+    suffix = f" — {description}" if description else ""
+    return f"Logged: Rp {format_rupiah(amount)} → {category.title()}{suffix}"
 
 
-async def handle_save(supabase: Client, user_id: str, wamid: str, text: str) -> str:
+async def handle_save(ledger: Ledger, wamid: str, text: str) -> str:
     """Allocate money to a savings pocket."""
     amount, text = extract_amount(text)
     if amount is None:
-        return "I couldn't find an amount. Try: `save 3jt personal`"
+        return "I couldn't find an amount. Try: `save 3jt travel`"
 
-    pocket, text = match_pocket(text)
+    pocket, text = ledger.match_pocket(text)
     if pocket is None:
-        pockets = ", ".join(POCKET_ALIASES.keys())
-        return f"Which savings pocket? Your pockets: {pockets}"
+        return "Which savings pocket?\n" + _pocket_list(ledger)
 
     description = text.strip() or None
+    ledger.add("savings_allocation", amount, pocket, wamid, description)
 
-    supabase.table("transactions").insert({
-        "type": "savings_allocation",
-        "amount": amount,
-        "category": pocket,
-        "description": description,
-        "wamid": wamid,
-    }).execute()
-
-    bal = pocket_balance(supabase, pocket)
+    balance = ledger.pocket_balance(pocket)
     return (
         f"Saved: Rp {format_rupiah(amount)} → {pocket.title()}"
-        f" — balance now: Rp {format_rupiah(bal)}"
+        f" — balance now: Rp {format_rupiah(balance)}"
     )
 
 
-async def handle_withdraw(supabase: Client, user_id: str, wamid: str, text: str) -> str:
-    """Withdraw money from a savings pocket."""
-    amount, text = extract_amount(text)
-    if amount is None:
-        return "I couldn't find an amount. Try: `withdraw 500rb personal urgent`"
+async def handle_withdraw(ledger: Ledger, wamid: str, text: str) -> str:
+    """Withdraw from a savings pocket. `withdraw all` empties it."""
+    raw = text.strip()
+    words = raw.split()
+    take_all = bool(words) and words[0].lower() in ("all", "semua")
 
-    pocket, text = match_pocket(text)
-    if pocket is None:
-        pockets = ", ".join(POCKET_ALIASES.keys())
-        return f"Which savings pocket? Your pockets: {pockets}"
+    if take_all:
+        rest = " ".join(words[1:])
+        pocket, rest = ledger.match_pocket(rest)
+        if pocket is None:
+            return "Which savings pocket?\n" + _pocket_list(ledger)
+        amount = ledger.pocket_balance(pocket)
+        if amount <= 0:
+            return "That pocket is already empty."
+        description = rest.strip() or None
+    else:
+        amount, rest = extract_amount(raw)
+        if amount is None:
+            return "I couldn't find an amount. Try: `withdraw 500rb travel urgent`"
+        pocket, rest = ledger.match_pocket(rest)
+        if pocket is None:
+            return "Which savings pocket?\n" + _pocket_list(ledger)
+        description = rest.strip() or None
 
-    description = text.strip() or None
+    ledger.add("savings_withdrawal", amount, pocket, wamid, description)
 
-    supabase.table("transactions").insert({
-        "type": "savings_withdrawal",
-        "amount": amount,
-        "category": pocket,
-        "description": description,
-        "wamid": wamid,
-    }).execute()
-
-    bal = pocket_balance(supabase, pocket)
+    balance = ledger.pocket_balance(pocket)
     return (
         f"Withdrew: Rp {format_rupiah(amount)} ← {pocket.title()}"
-        f" — balance now: Rp {format_rupiah(bal)}"
+        f" — balance now: Rp {format_rupiah(balance)}"
     )
 
 
-async def handle_report(supabase: Client, user_id: str, wamid: str, text: str) -> str:
-    """Show balances and spending summaries, with optional scope and time filter."""
+async def handle_report(ledger: Ledger, wamid: str, text: str) -> str:
+    """Show balances and summaries. Time, scope, pocket, category, full."""
     now = datetime.now(WATZ)
     start, end, text = parse_time_filter(text, now)
     text = text.strip()
-
-    # Savings pocket scope
-    pocket, _ = match_pocket(text)
-    if pocket:
-        bal = pocket_balance(supabase, pocket)
-        return f"{pocket.title()} saving: Rp {format_rupiah(bal)}"
-
-    # Pocket money scope
-    if text.lower() in ("pocket", "saku"):
-        pm = pocket_money(supabase, end)
-        return f"Pocket money: Rp {format_rupiah(pm)}"
-
-    # Single category scope (expense)
-    cat, _ = match_expense_category(text)
-    if cat:
-        total, count = category_summary(supabase, cat, start, end)
-        if count == 0:
-            return f"No {cat} expenses {time_label(start, end)}."
-        return (
-            f"{cat.title()} {time_label(start, end)}: "
-            f"Rp {format_rupiah(total)} ({count} transactions)"
-        )
-
-    # Single category scope (income)
-    cat, _ = match_income_category(text)
-    if cat:
-        total, count = category_summary(supabase, cat, start, end)
-        if count == 0:
-            return f"No {cat} income {time_label(start, end)}."
-        return (
-            f"{cat.title()} {time_label(start, end)}: "
-            f"Rp {format_rupiah(total)} ({count} transactions)"
-        )
-
-    # Full summary
     label = time_label(start, end)
+
+    # 2. Explicit kind word outranks a pocket.
+    words = text.split()
+    scope = None
+    if words and words[0].lower() in ("income", "pemasukan", "masuk"):
+        scope = "income"
+        text = " ".join(words[1:]).strip()
+    elif words and words[0].lower() in ("expense", "pengeluaran", "keluar"):
+        scope = "expense"
+        text = " ".join(words[1:]).strip()
+
+    if scope == "income":
+        if text:
+            category, _ = match_income_category(text)
+            if category is None:
+                sources = ", ".join(INCOME_ALIASES.keys())
+                return f"I don't know the income source '{text}'. Sources: {sources}"
+            total, count = ledger.category_summary(category, "income", start, end)
+            if count == 0:
+                return f"No {category} income {label}."
+            return (
+                f"{category.title()} {label}: Rp {format_rupiah(total)} "
+                f"({_count_label(count, 'transaction')})"
+            )
+        summary = ledger.all_category_summary("income", start, end)
+        total = sum(value[0] for value in summary.values())
+        count = sum(value[1] for value in summary.values())
+        return (
+            f"Income {label}: Rp {format_rupiah(total)} "
+            f"({_count_label(count, 'transaction')})"
+        )
+
+    if scope == "expense":
+        if text:
+            category, _ = match_expense_category(text)
+            if category is None:
+                categories = ", ".join(EXPENSE_ALIASES.keys())
+                return (
+                    f"I don't know the expense category '{text}'. "
+                    f"Categories: {categories}"
+                )
+            total, count = ledger.category_summary(category, "expense", start, end)
+            if count == 0:
+                return f"No {category} expenses {label}."
+            return (
+                f"{category.title()} {label}: Rp {format_rupiah(total)} "
+                f"({_count_label(count, 'transaction')})"
+            )
+        summary = ledger.all_category_summary("expense", start, end)
+        total = sum(value[0] for value in summary.values())
+        count = sum(value[1] for value in summary.values())
+        return (
+            f"Expenses {label}: Rp {format_rupiah(total)} "
+            f"({_count_label(count, 'transaction')})"
+        )
+
+    # 3. Savings pocket.
+    pocket, _ = ledger.match_pocket(text)
+    if pocket:
+        balance = ledger.pocket_balance(pocket)
+        return f"{pocket.title()} saving: Rp {format_rupiah(balance)}"
+
+    # 4. Pocket money.
+    if text.lower() in ("pocket", "saku"):
+        pocket_money = ledger.pocket_money(end)
+        return f"Pocket money: Rp {format_rupiah(pocket_money)}"
+
+    # 5. Expense category, then 6. Income category.
+    category, _ = match_expense_category(text)
+    if category:
+        total, count = ledger.category_summary(category, "expense", start, end)
+        if count == 0:
+            return f"No {category} expenses {label}."
+        return (
+            f"{category.title()} {label}: Rp {format_rupiah(total)} "
+            f"({_count_label(count, 'transaction')})"
+        )
+
+    category, _ = match_income_category(text)
+    if category:
+        total, count = ledger.category_summary(category, "income", start, end)
+        if count == 0:
+            return f"No {category} income {label}."
+        return (
+            f"{category.title()} {label}: Rp {format_rupiah(total)} "
+            f"({_count_label(count, 'transaction')})"
+        )
+
+    if text and len(text.split()) == 1:
+        return f"You have no pocket called {text}.\n{_pocket_list(ledger)}"
+
+    # 7. Full report.
     lines = [f"📊 *Report {label}*", ""]
 
-    income_cats = all_category_summary(supabase, "income", start, end)
-    total_income = sum(v[0] for v in income_cats.values())
+    income_categories = ledger.all_category_summary("income", start, end)
+    total_income = sum(value[0] for value in income_categories.values())
     lines.append(f"*Income:* Rp {format_rupiah(total_income)}")
-    for cat in sorted(income_cats):
-        t, c = income_cats[cat]
-        lines.append(f"  {cat.title()}: Rp {format_rupiah(t)} ({c})")
+    for category in sorted(income_categories):
+        total, count = income_categories[category]
+        lines.append(
+            f"  {category.title()}: Rp {format_rupiah(total)} ({count})"
+        )
 
     lines.append("")
 
-    expense_cats = all_category_summary(supabase, "expense", start, end)
-    total_expense = sum(v[0] for v in expense_cats.values())
+    expense_categories = ledger.all_category_summary("expense", start, end)
+    total_expense = sum(value[0] for value in expense_categories.values())
     lines.append(f"*Expenses:* Rp {format_rupiah(total_expense)}")
-    for cat in sorted(expense_cats):
-        t, c = expense_cats[cat]
-        lines.append(f"  {cat.title()}: Rp {format_rupiah(t)} ({c})")
+    for category in sorted(expense_categories):
+        total, count = expense_categories[category]
+        lines.append(
+            f"  {category.title()}: Rp {format_rupiah(total)} ({count})"
+        )
 
     lines.append("")
 
-    for pocket_name in POCKET_ALIASES:
-        bal = pocket_balance(supabase, pocket_name)
-        lines.append(f"*{pocket_name.title()}:* Rp {format_rupiah(bal)}")
+    pockets = ledger.pockets()
+    if pockets:
+        for pocket_row in pockets:
+            balance = ledger.pocket_balance(pocket_row["name"])
+            lines.append(
+                f"*{pocket_row['name'].title()}:* Rp {format_rupiah(balance)}"
+            )
+    else:
+        lines.append("No pockets yet. Make one with: `pocket add travel`")
 
-    pm = pocket_money(supabase, end)
-    lines.append(f"*Pocket money:* Rp {format_rupiah(pm)}")
+    pocket_money = ledger.pocket_money(end)
+    lines.append(f"*Pocket money:* Rp {format_rupiah(pocket_money)}")
 
     return "\n".join(lines)
 
 
-async def handle_init(supabase: Client, user_id: str, wamid: str, text: str) -> str:
-    """Seed initial savings balances.  Usage: `init personal:5jt marriage:3jt`."""
+async def handle_init(ledger: Ledger, wamid: str, text: str) -> str:
+    """Seed initial savings balances. `init travel:2jt darurat:1jt`."""
     pairs = text.strip().split()
     if not pairs:
-        pockets = ", ".join(f"{p}" for p in POCKET_ALIASES)
-        return (
-            f"Usage: `init personal:5jt marriage:3jt joint:2jt`\n"
-            f"Your pockets: {pockets}"
-        )
+        return "Usage: `init travel:2jt darurat:1jt`\n" + _pocket_list(ledger)
 
-    # Prevent double-initialization
-    existing = (
-        supabase.table("transactions")
-        .select("id", count="exact")
-        .eq("type", "savings_allocation")
-        .eq("description", "[initial balance]")
-        .execute()
-    )
-    if existing.count and existing.count > 0:
+    if ledger.has_initial_balance():
         return "Pockets already initialized. Use `save` to add more."
 
     results: list[str] = []
     for pair in pairs:
         if ":" not in pair:
-            return f"I don't understand '{pair}'. Use format: `personal:5jt`"
+            return f"I don't understand '{pair}'. Use format: `travel:2jt`"
 
         pocket_raw, amount_raw = pair.split(":", 1)
-        pocket, _ = match_pocket(pocket_raw)
+        pocket, _ = ledger.match_pocket(pocket_raw)
         if pocket is None:
-            pockets = ", ".join(POCKET_ALIASES.keys())
-            return f"I don't know the pocket '{pocket_raw}'. Your pockets: {pockets}"
+            name = pocket_raw.strip().lower()
+            if not POCKET_NAME_RE.fullmatch(name):
+                return (
+                    f"I don't know the pocket '{pocket_raw}'. "
+                    f"{_pocket_list(ledger)}"
+                )
+            if len(ledger.pockets()) >= 20:
+                return "You have 20 pockets. Remove one first."
+            ledger.create_pocket(name, [])
+            pocket = name
 
         amount, _ = extract_amount(amount_raw)
         if amount is None:
-            return f"I couldn't parse the amount in '{pair}'. Try: `personal:5jt`"
+            return f"I couldn't parse the amount in '{pair}'. Try: `travel:2jt`"
 
-        supabase.table("transactions").insert({
-            "type": "savings_allocation",
-            "amount": amount,
-            "category": pocket,
-            "description": "[initial balance]",
-        }).execute()
-
+        ledger.add_initial_balance(pocket, amount)
         results.append(f"{pocket.title()}: Rp {format_rupiah(amount)}")
 
-    return "Initial balances set:\n" + "\n".join(f"  • {r}" for r in results)
+    return "Initial balances set:\n" + "\n".join(f"  • {result}" for result in results)
 
-async def handle_reset(supabase: Client, user_id: str, wamid: str, text: str) -> str:
-    """Delete all transactions.  Used to wipe test data and start fresh."""
-    supabase.table("transactions").delete().neq(
-        "id", "00000000-0000-0000-0000-000000000000"
-    ).execute()
-    return "All records deleted. You are starting fresh."
+
+async def handle_pocket(ledger: Ledger, wamid: str, text: str) -> str:
+    """List, add, rename, or remove the caller's savings pockets."""
+    parts = text.split(maxsplit=1)
+    subcommand = parts[0].lower() if parts else ""
+    rest = parts[1] if len(parts) > 1 else ""
+
+    if subcommand in ("", "list"):
+        return _pocket_balances(ledger)
+    if subcommand == "add":
+        return _pocket_add(ledger, rest)
+    if subcommand == "rename":
+        return _pocket_rename(ledger, rest)
+    if subcommand == "remove":
+        return _pocket_remove(ledger, rest)
+    return POCKET_USAGE
+
+
+def _pocket_add(ledger: Ledger, rest: str) -> str:
+    """Handle `pocket add <name> [alias, alias]`."""
+    parts = rest.split(maxsplit=1)
+    if not parts:
+        return POCKET_USAGE
+
+    name = parts[0].lower()
+    if not POCKET_NAME_RE.fullmatch(name):
+        return "Pocket names use 1-20 lowercase letters, digits, or underscores."
+
+    aliases: list[str] = []
+    if len(parts) > 1:
+        for raw_alias in parts[1].split(","):
+            alias = raw_alias.strip().lower()
+            if not alias:
+                continue
+            if not POCKET_NAME_RE.fullmatch(alias):
+                return "Aliases use one lowercase word, 1-20 characters."
+            if alias not in aliases:
+                aliases.append(alias)
+
+    pockets = ledger.pockets()
+    if any(pocket["name"] == name for pocket in pockets):
+        return f"You already have a pocket called {name}."
+    if len(pockets) >= 20:
+        return "You have 20 pockets. Remove one first."
+
+    taken: set[str] = set()
+    for pocket in pockets:
+        taken.add(pocket["name"].lower())
+        for alias in pocket.get("aliases") or []:
+            taken.add(str(alias).lower())
+    if name in taken:
+        return "That name belongs to another pocket alias."
+    if any(alias in taken for alias in aliases):
+        return "That alias belongs to another pocket."
+
+    ledger.create_pocket(name, aliases)
+    reply = f"Pocket added: {name}"
+    if aliases:
+        reply += f"\nAliases: {', '.join(aliases)}"
+    return reply
+
+
+def _pocket_rename(ledger: Ledger, rest: str) -> str:
+    """Handle `pocket rename <old> <new>`."""
+    parts = rest.split()
+    if len(parts) != 2:
+        return "Usage: `pocket rename travel trip`"
+
+    old_raw, new = parts[0], parts[1].lower()
+    if not POCKET_NAME_RE.fullmatch(new):
+        return "Pocket names use 1-20 lowercase letters, digits, or underscores."
+
+    old, _ = ledger.match_pocket(old_raw)
+    if old is None:
+        return f"You have no pocket called {old_raw}.\n{_pocket_list(ledger)}"
+    if old == new:
+        return f"You already have a pocket called {new}."
+
+    taken: set[str] = set()
+    for pocket in ledger.pockets():
+        if pocket["name"] == old:
+            continue
+        taken.add(pocket["name"].lower())
+        for alias in pocket.get("aliases") or []:
+            taken.add(str(alias).lower())
+    if new in taken:
+        return f"That name belongs to another pocket or alias."
+
+    count = ledger.rename_pocket(old, new)
+    return f"Renamed {old} to {new}. {_count_label(count, 'Transaction')} updated."
+
+
+def _pocket_remove(ledger: Ledger, rest: str) -> str:
+    """Handle `pocket remove <name>`. The balance must be zero."""
+    parts = rest.split()
+    if len(parts) != 1:
+        return "Usage: `pocket remove travel`"
+
+    pocket, _ = ledger.match_pocket(parts[0])
+    if pocket is None:
+        return f"You have no pocket called {parts[0]}.\n{_pocket_list(ledger)}"
+
+    balance = ledger.pocket_balance(pocket)
+    if balance != 0:
+        return (
+            f"This pocket still holds Rp {format_rupiah(balance)}. "
+            f"Withdraw it first, then remove the pocket."
+        )
+
+    ledger.delete_pocket(pocket)
+    return f"Pocket removed: {pocket}."
+
+
+async def handle_reset(ledger: Ledger, wamid: str, text: str) -> str:
+    """Delete this caller's transactions. Keep the pockets."""
+    count = ledger.reset()
+    return (
+        f"Deleted {_count_label(count, 'transaction')}. "
+        f"Your pockets are still here."
+    )
+
 
 # ---------------------------------------------------------------------------
 # Command dispatch table
@@ -271,7 +464,9 @@ COMMAND_MAP: dict[str, object] = {
     "report":       handle_report,
     "laporan":      handle_report,
     "ringkasan":    handle_report,
-    "menu":         None,   # special-cased in process_message
+    "pocket":       handle_pocket,
+    "kantong":      handle_pocket,
+    "menu":         None,
     "help":         None,
     "bantuan":      None,
     "init":         handle_init,
@@ -279,22 +474,49 @@ COMMAND_MAP: dict[str, object] = {
     "hapus":        handle_reset,
 }
 
-async def process_message(supabase: Client, user_id: str, wamid: str, body: str) -> str:
-    """Parse the first word as a command, then dispatch to the matching handler.
-    Returns the reply text to send back to the user."""
+
+async def process_message(
+    supabase: Client, whatsapp_number: str, wamid: str, body: str
+) -> str | None:
+    """Gate the sender, then dispatch the command. Return a reply or silence."""
     text = body.strip()
+    parts = text.split(maxsplit=1)
+    command = parts[0].lower() if parts else ""
+    rest = parts[1] if len(parts) > 1 else ""
+
+    user = db.find_user(supabase, whatsapp_number)
+
+    if user is None:
+        if command in access.JOIN_WORDS:
+            return access.join(supabase, whatsapp_number, rest)
+        return access.stranger_reply(supabase, whatsapp_number)
+
+    if user.get("disabled_at"):
+        print(f"[INFO] disabled write number={whatsapp_number}")
+        return REFUSAL_TEXT
+
+    if command in access.JOIN_WORDS:
+        return ALREADY_REGISTERED_TEXT
+
+    if command in access.ADMIN_COMMANDS:
+        if user.get("role") != "admin":
+            return UNKNOWN_COMMAND_TEXT
+        return access.ADMIN_COMMANDS[command](supabase, user, wamid, rest)
+
+    if command in ("menu", "help", "bantuan"):
+        indonesian = command == "bantuan"
+        base = HELP_TEXT_ID if indonesian else HELP_TEXT
+        if user.get("role") == "admin":
+            extra = ADMIN_HELP_TEXT_ID if indonesian else ADMIN_HELP_TEXT
+            return f"{base}\n\n{extra}"
+        return base
+
     if not text:
         return "Send a command. Type `menu` to see what I can do."
 
-    parts = text.split(maxsplit=1)
-    cmd_key = parts[0].lower()
-    rest = parts[1] if len(parts) > 1 else ""
-
-    if cmd_key in ("menu", "help", "bantuan"):
-        return HELP_TEXT
-
-    handler = COMMAND_MAP.get(cmd_key)
+    handler = COMMAND_MAP.get(command)
     if handler is None:
-        return "Not sure what you mean. Type `menu` to see what I can do."
+        return UNKNOWN_COMMAND_TEXT
 
-    return await handler(supabase, user_id, wamid, rest)
+    ledger = Ledger(supabase, user["id"])
+    return await handler(ledger, wamid, rest)

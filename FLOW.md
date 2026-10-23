@@ -5,195 +5,317 @@ Use this document to understand how the system works.
 
 ## Modules
 
-The system has 6 modules.
+The system has 8 modules.
 
 | Module | Purpose |
 |---|---|
-| `main.py` | Webhook entry point. It receives messages from Meta. |
-| `handlers.py` | Command handlers. They execute the commands. |
+| `main.py` | Webhook entry point, purge route, safe logs. It receives messages from Meta. |
+| `handlers.py` | Normal command handlers and the dispatcher. They execute the commands. |
+| `access.py` | Access gate, invite codes, stranger limits, owner commands, purge. |
+| `ledger.py` | Owner-scoped transaction and pocket queries. |
 | `parser.py` | Text parsing. It extracts the amount, the category, and the time. |
-| `db.py` | Database queries. They read and write the transactions. |
+| `db.py` | Client factory, user lookups, and the global WAMID check. |
 | `whatsapp.py` | Message sending. It sends replies to WhatsApp. |
-| `config.py` | Constants. It holds the categories, the aliases, and the help text. |
+| `config.py` | Constants. It holds the categories, the aliases, the reply text, and the help text. |
 
 ## Use Case 1: Webhook Verification (GET)
 
 Meta sends a GET request to verify the webhook URL.
-The system verifies the request and returns the challenge.
 
 Function flow:
 
 1. Meta sends `GET /webhook` with three values: `hub.mode`, `hub.challenge`, and `hub.verify_token`.
 2. `webhook_verify()` reads the three values.
-3. `webhook_verify()` compares `hub.mode` to the value `"subscribe"`.
+3. `webhook_verify()` compares `hub.mode` to `"subscribe"`.
 4. `webhook_verify()` compares `hub.verify_token` to `WHATSAPP_VERIFY_TOKEN`.
-5. If the two values match, `webhook_verify()` returns `hub.challenge` as plain text.
-6. If the two values do not match, `webhook_verify()` returns error 403.
+5. If the values match, `webhook_verify()` returns `hub.challenge` as plain text.
+6. If the values do not match, `webhook_verify()` returns error 403.
 
 ## Use Case 2: Receive a Message (POST)
 
-Meta sends a POST request when the user sends a message.
-The system verifies the signature, finds the command, and sends a reply.
+Meta sends a POST request when a user sends a message.
 
 Function flow:
 
 1. `webhook_post()` reads the raw body with `request.body()`.
 2. `webhook_post()` calls `_verify_signature()`.
 3. `_verify_signature()` computes the HMAC-SHA256 of the raw body.
-4. `_verify_signature()` compares the computed value to `X-Hub-Signature-256` with `hmac.compare_digest()`.
-5. If the values do not match, `_verify_signature()` returns `False`. Then `webhook_post()` returns error 403.
+4. `_verify_signature()` compares the value to `X-Hub-Signature-256` with `hmac.compare_digest()`.
+5. If the values do not match, `webhook_post()` returns error 403.
 6. `webhook_post()` parses the JSON with `json.loads()`.
-7. `webhook_post()` calls `get_supabase()` to get the database client.
-8. `get_supabase()` calls `create_client()` with `SUPABASE_URL` and `SUPABASE_KEY`.
-9. `webhook_post()` loops over `entry`, `changes`, and `messages` in the payload.
-10. `webhook_post()` checks the `wamid` in the database. If the row exists, the message is a duplicate. The system skips it.
-11. `webhook_post()` calls `process_message()` with the user id, the wamid, and the message text.
-12. `process_message()` returns the reply text.
-13. `webhook_post()` calls `send_message()` with the user id and the reply text.
-14. `send_message()` calls `_headers()` to build the authorization headers.
-15. `send_message()` sends a POST to the WhatsApp Graph API.
-16. `webhook_post()` returns status 200.
+7. `webhook_post()` calls `get_supabase()` once for the payload.
+8. `webhook_post()` loops over `entry`, `changes`, and `messages`.
+9. `webhook_post()` prints `[INFO] inbound type=<type>` for every message.
+10. `webhook_post()` skips a message that is not text.
+11. `webhook_post()` reads the sender number, the wamid, and the body.
+12. `webhook_post()` calls `db.message_seen()`.
+13. If the wamid exists, the message is a duplicate. The system skips it.
+14. `webhook_post()` calls `process_message()`.
+15. `process_message()` returns the reply text or `None`.
+16. If the reply is not `None`, `webhook_post()` calls `send_message()`.
+17. `send_message()` builds the headers and sends a POST to the WhatsApp Graph API.
+18. If a step fails, `webhook_post()` prints one safe `[ERROR]` line and returns error 500.
+19. `webhook_post()` returns status 200.
 
-## Use Case 3: Dispatch a Command
+The `[ERROR]` line holds the command word, the wamid, the exception class, and the error code.
+It never holds the exception text, a row, or a secret.
 
-`process_message()` finds the correct handler for the first word of the message.
+## Use Case 3: Gate a Sender
+
+`process_message()` checks the sender before it dispatches a command.
 
 Function flow:
 
-1. `process_message()` removes empty spaces from the start and the end of the text.
-2. If the text is empty, `process_message()` returns a message that asks the user to type `menu`.
-3. `process_message()` splits the text into the command word and the rest.
-4. `process_message()` sets the command word to lowercase.
-5. If the command word is `menu`, `help`, or `bantuan`, `process_message()` returns `HELP_TEXT`.
-6. `process_message()` looks up the command word in `COMMAND_MAP`.
-7. If the command word is not in `COMMAND_MAP`, `process_message()` returns a message that asks the user to type `menu`.
-8. `process_message()` calls the handler with the database client, the user id, the wamid, and the rest of the text.
+1. `process_message()` strips the body and splits the first word.
+2. `process_message()` calls `db.find_user()`.
+3. If the user is unknown, `process_message()` checks the command word.
+4. If the command is `join`, `gabung`, or `daftar`, it calls `access.join()`.
+5. If the command is different, it calls `access.stranger_reply()`.
+6. `stranger_reply()` checks `sender_state` for a block or an earlier banner.
+7. A blocked number, or a number that already got a banner, receives nothing.
+8. A new stranger gets one refusal line: `You need an invite code. Send: join <CODE>`.
+9. `stranger_reply()` counts the refusal lines in the last 24 hours.
+10. At 20 lines, it prints `[WARN] unknown-reply cap reached` and sends nothing.
+11. If the user is disabled, `process_message()` prints `[INFO] disabled write number=<digits>`.
+12. A disabled user gets the same refusal line as a stranger.
+13. A registered number that sends `join` gets `You are already registered.`
+14. A normal user that sends an owner word gets the unknown-command text.
 
-## Use Case 4: Log an Expense
+## Use Case 4: Join with an Invite Code
+
+A stranger redeems a single-use code.
+
+Function flow:
+
+1. `access.join()` reads the code and the optional name.
+2. It normalizes the code: uppercase, no spaces, no hyphens.
+3. It checks `sender_state` for a block. A blocked number gets nothing.
+4. If there is no code, it calls `stranger_reply()`.
+5. It hashes the code with SHA-256.
+6. It reads the Invite by hash.
+7. It rejects a missing, used, revoked, or expired code with `That code is not valid.`
+8. It counts one failed attempt in `sender_state`.
+9. Five failures inside one hour set `blocked_until` to 24 hours ahead.
+10. On a valid code, `db.create_user()` inserts the User row.
+11. `access.join()` consumes the Invite with one conditional UPDATE.
+12. The UPDATE requires `used_by IS NULL` and `revoked_at IS NULL`.
+13. If the UPDATE changes no row, it deletes the fresh User row and returns the same failure text.
+14. On success, it deletes the `sender_state` row.
+15. It returns a welcome line with the name or the last five digits, then `HELP_TEXT`.
+
+## Use Case 5: Dispatch a Command
+
+`process_message()` finds the correct handler for the first word.
+
+Function flow:
+
+1. `process_message()` removes empty spaces from the start and end of the text.
+2. If the text is empty and the user exists, it asks the user to type `menu`.
+3. It splits the text into the command word and the rest.
+4. It sets the command word to lowercase.
+5. If the command is `menu`, `help`, or `bantuan`, it returns the help text.
+6. `menu` and `help` return English. `bantuan` returns Indonesian.
+7. An Admin also gets the owner help block.
+8. It checks `ADMIN_COMMANDS` before the normal map.
+9. A non-Admin gets the unknown-command text for an owner word.
+10. It looks up the command word in `COMMAND_MAP`.
+11. If the command is unknown, it returns the unknown-command text.
+12. It builds `Ledger(supabase, user["id"])`.
+13. It calls the handler with the Ledger, the wamid, and the rest of the text.
+
+## Use Case 6: Log an Expense
 
 The user sends `expense 50rb food lunch`.
 
 Function flow:
 
 1. `handle_expense()` calls `extract_amount()`.
-2. `extract_amount()` tries the amount patterns in order: `rb`/`k`, then `jt`/`m`, then a raw number.
-3. `extract_amount()` returns the amount and the remaining text.
-4. If there is no amount, `handle_expense()` returns an error message.
-5. `handle_expense()` calls `match_expense_category()`.
-6. `match_expense_category()` calls `match_alias()` with `EXPENSE_MAP`.
-7. `match_alias()` finds the first word that matches an alias. It returns the canonical name and the remaining text.
-8. If there is no category, `handle_expense()` returns a list of the categories.
-9. `handle_expense()` writes a row to the `transactions` table with type `expense`.
-10. `handle_expense()` calls `format_rupiah()` to format the amount.
-11. `handle_expense()` returns the confirmation message.
+2. `extract_amount()` tries `rb`/`k`, then `jt`/`m`, then a raw number.
+3. If there is no amount, `handle_expense()` returns an error message.
+4. `handle_expense()` calls `match_expense_category()`.
+5. `match_expense_category()` calls `match_alias()` with `EXPENSE_MAP`.
+6. If there is no category, `handle_expense()` returns the category list.
+7. `handle_expense()` calls `ledger.add()` with type `expense`.
+8. `ledger.add()` writes the row with the caller's `user_id` and the wamid.
+9. `handle_expense()` returns the confirmation message.
 
-## Use Case 5: Log Income
+## Use Case 7: Log Income
 
 The user sends `income 10jt gaji`.
 
 Function flow:
 
 1. `handle_income()` calls `extract_amount()`.
-2. If there is no amount, `handle_income()` returns an error message.
-3. `handle_income()` calls `match_income_category()`.
-4. `match_income_category()` calls `match_alias()` with `INCOME_MAP`.
-5. If there is no category, `handle_income()` returns a list of the sources.
-6. `handle_income()` writes a row to the `transactions` table with type `income`.
-7. `handle_income()` calls `format_rupiah()` to format the amount.
-8. `handle_income()` returns the confirmation message.
+2. If there is no amount, it returns an error message.
+3. It calls `match_income_category()`.
+4. If there is no source, it returns the source list.
+5. It calls `ledger.add()` with type `income`.
+6. It returns the confirmation message.
 
-## Use Case 6: Save to a Pocket
+## Use Case 8: Manage Pockets
 
-The user sends `save 3jt personal`.
+The user sends `pocket`, `pocket add`, `pocket rename`, or `pocket remove`.
+
+Function flow:
+
+1. `handle_pocket()` reads the subcommand.
+2. If the subcommand is empty or `list`, it calls `_pocket_balances()`.
+3. `_pocket_balances()` reads `ledger.pockets()`.
+4. With no pockets, it returns `You have no pockets yet. Make one with: pocket add travel`.
+5. With pockets, it returns one balance line for each pocket.
+6. For `add`, `_pocket_add()` validates the name and aliases.
+7. It checks the 20-pocket cap.
+8. It checks alias conflicts against the caller's other pockets.
+9. It calls `ledger.create_pocket()`.
+10. For `rename`, `_pocket_rename()` resolves the old pocket.
+11. It calls `ledger.rename_pocket()`.
+12. `ledger.rename_pocket()` changes the pocket row and the caller's savings rows.
+13. For `remove`, `_pocket_remove()` reads the pocket balance.
+14. A non-zero balance is refused.
+15. A zero balance lets `ledger.delete_pocket()` remove the pocket row.
+16. The savings transactions stay, so pocket money does not change.
+
+## Use Case 9: Save to a Pocket
+
+The user sends `save 3jt travel`.
 
 Function flow:
 
 1. `handle_save()` calls `extract_amount()`.
-2. If there is no amount, `handle_save()` returns an error message.
-3. `handle_save()` calls `match_pocket()`.
-4. `match_pocket()` calls `match_alias()` with `POCKET_MAP`.
-5. If there is no pocket, `handle_save()` returns a list of the pockets.
-6. `handle_save()` writes a row to the `transactions` table with type `savings_allocation`.
-7. `handle_save()` calls `pocket_balance()` to compute the new balance.
-8. `pocket_balance()` selects the rows with the pocket name and the two savings types.
-9. `pocket_balance()` adds the allocations and subtracts the withdrawals.
-10. `handle_save()` calls `format_rupiah()` for the amount and the balance.
-11. `handle_save()` returns the confirmation message.
+2. If there is no amount, it returns an error message.
+3. It calls `ledger.match_pocket()`.
+4. `ledger.match_pocket()` reads the caller's pockets only.
+5. It tries an exact phrase first, then the longest prefix.
+6. If there is no pocket, it returns the caller's pocket list or the make-one hint.
+7. It calls `ledger.add()` with type `savings_allocation`.
+8. It calls `ledger.pocket_balance()`.
+9. It returns the confirmation and the new balance.
 
-## Use Case 7: Withdraw from a Pocket
+## Use Case 10: Withdraw from a Pocket
 
-The user sends `withdraw 500rb personal`.
+The user sends `withdraw 500rb travel` or `withdraw all travel`.
 
 Function flow:
 
-1. `handle_withdraw()` calls `extract_amount()`.
-2. If there is no amount, `handle_withdraw()` returns an error message.
-3. `handle_withdraw()` calls `match_pocket()`.
-4. If there is no pocket, `handle_withdraw()` returns a list of the pockets.
-5. `handle_withdraw()` writes a row to the `transactions` table with type `savings_withdrawal`.
-6. `handle_withdraw()` calls `pocket_balance()` to compute the new balance.
-7. `handle_withdraw()` calls `format_rupiah()` for the amount and the balance.
-8. `handle_withdraw()` returns the confirmation message.
+1. `handle_withdraw()` checks the first word for `all` or `semua`.
+2. For `all`, it matches the pocket and reads its balance.
+3. A balance of zero or less returns `That pocket is already empty.`
+4. It uses the balance as the amount.
+5. For a normal amount, it calls `extract_amount()` and `ledger.match_pocket()`.
+6. It calls `ledger.add()` with type `savings_withdrawal`.
+7. It calls `ledger.pocket_balance()`.
+8. It returns the confirmation and the new balance.
 
-## Use Case 8: Report
+## Use Case 11: Report
 
-The user sends `report`. The system shows the balances and the totals.
+The user sends `report`, `report food`, `report travel`, `report pocket`, or `report income gift`.
 
 Function flow:
 
 1. `handle_report()` reads the current time with `datetime.now(WATZ)`.
-2. `handle_report()` calls `parse_time_filter()` to find the time range.
-3. `parse_time_filter()` checks the time words in order: `this week`, `last week`, `this month`, `last month`, `all`, and the month names.
-4. `parse_time_filter()` returns the start, the end, and the remaining text.
-5. `handle_report()` calls `match_pocket()`. If a pocket matches, `handle_report()` calls `pocket_balance()` and returns the balance.
-6. If the text is `pocket` or `saku`, `handle_report()` calls `pocket_money()` and returns the pocket money.
-7. `handle_report()` calls `match_expense_category()`. If a category matches, `handle_report()` calls `category_summary()` and returns the total and the count.
-8. `handle_report()` calls `match_income_category()`. If a category matches, `handle_report()` calls `category_summary()` and returns the total and the count.
-9. If there is no scope, `handle_report()` builds the full report.
-10. `handle_report()` calls `all_category_summary()` for the income and for the expense.
-11. `handle_report()` calls `pocket_balance()` for each pocket.
-12. `handle_report()` calls `pocket_money()` for the pocket money.
-13. `handle_report()` calls `time_label()` to name the time range.
-14. `handle_report()` returns the report text.
+2. It calls `parse_time_filter()`.
+3. `parse_time_filter()` checks `this week`, `last week`, `this month`, `last month`, `all`, and month names.
+4. Month names match whole words. Full English and Bahasa names work.
+5. `handle_report()` reads an explicit kind word first: `income` or `expense`.
+6. With a kind word and no category, it calls `ledger.all_category_summary()` for the total.
+7. With a kind word and a category, it calls `ledger.category_summary()` with that kind.
+8. Without a kind word, it calls `ledger.match_pocket()`.
+9. A pocket match returns the pocket balance.
+10. `pocket` or `saku` returns `ledger.pocket_money()`.
+11. An expense category calls `ledger.category_summary()` with type `expense`.
+12. An income category calls `ledger.category_summary()` with type `income`.
+13. A single unknown word returns `You have no pocket called <word>.` and the pocket list.
+14. The full report calls `ledger.all_category_summary()` for income and expense.
+15. It calls `ledger.pocket_balance()` for each pocket.
+16. With no pockets, it prints the make-one hint.
+17. It calls `ledger.pocket_money()` for the cumulative pocket money.
+18. It calls `time_label()` to name the time range.
+19. It returns the report text.
+
+The report order is fixed: time words, kind word, pocket, pocket money, expense category, income category, full report.
 
 ### Report sub-functions
 
-`pocket_money()` computes the pocket money balance as of the report end.
-It adds the income and the savings withdrawals.
-It subtracts the expenses and the savings allocations.
+`ledger.pocket_money()` computes the pocket money balance as of the report end.
+It adds income and savings withdrawals.
+It subtracts expenses and savings allocations.
 It skips the rows with the description `[initial balance]`.
 The balance is cumulative. Leftover money carries into later months.
 
-`category_summary()` returns the total amount and the count for one category.
+`ledger.category_summary()` filters by the caller, the category, the kind, and the time range.
 
-`all_category_summary()` returns a map of category to total and count for one type.
+`ledger.all_category_summary()` returns a map of category to total and count for one kind.
 
-## Use Case 9: Initialize Savings
+## Use Case 12: Initialize Savings
 
-The user sends `init personal:5jt marriage:3jt`.
+The user sends `init travel:5jt`.
 
 Function flow:
 
 1. `handle_init()` splits the text into pairs.
-2. If there are no pairs, `handle_init()` returns the usage and the pocket names.
-3. `handle_init()` checks the database for rows with the description `[initial balance]`.
-4. If such rows exist, `handle_init()` returns a message that says the pockets are set.
-5. For each pair, `handle_init()` splits the pocket name and the amount at the `:`.
-6. `handle_init()` calls `match_pocket()` to find the pocket.
-7. If there is no pocket, `handle_init()` returns a list of the pockets.
-8. `handle_init()` calls `extract_amount()` to find the amount.
-9. `handle_init()` writes a row with type `savings_allocation` and description `[initial balance]`.
-10. `handle_init()` calls `format_rupiah()` for each amount.
-11. `handle_init()` returns the confirmation message.
+2. If there are no pairs, it returns the usage and the caller's pockets.
+3. It calls `ledger.has_initial_balance()`.
+4. If true, it returns `Pockets already initialized. Use "save" to add more.`
+5. For each pair, it splits the pocket name and the amount at `:`.
+6. It calls `ledger.match_pocket()`.
+7. If the pocket is missing, it validates the name and creates the pocket.
+8. It checks the 20-pocket cap before it creates a pocket.
+9. It calls `extract_amount()` for the amount.
+10. It calls `ledger.add_initial_balance()`.
+11. It returns the confirmation list.
 
-## Use Case 10: Reset
+## Use Case 13: Reset
 
-The user sends `reset`.
+The user sends `reset` or `hapus`.
 
 Function flow:
 
-1. `handle_reset()` deletes all rows from the `transactions` table.
-2. `handle_reset()` returns a message that says the records are deleted.
+1. `handle_reset()` calls `ledger.reset()`.
+2. `ledger.reset()` counts the caller's transactions.
+3. It deletes only the caller's transactions.
+4. It returns the count.
+5. `handle_reset()` replies with the count and says the pockets remain.
+
+## Use Case 14: Owner Commands
+
+The owner sends `invite`, `revoke`, `codes`, `users`, `disable`, `enable`, or `remove`.
+
+Function flow:
+
+1. `process_message()` checks `ADMIN_COMMANDS`.
+2. It checks `user["role"] == "admin"`.
+3. `invite` generates 10 Crockford-base32 characters.
+4. It stores the SHA-256 hash, the label, the creator, and the expiry.
+5. It replies with the plain code once.
+6. `revoke` hashes the input and updates `revoked_at` for an unused code.
+7. `codes` lists label, status, and end date. It never shows a plain code.
+8. `users` lists display name, number, and state. It never shows a balance.
+9. `disable` sets `disabled_at` and `disabled_reason = 'owner'`.
+10. It replies with the deletion date two months ahead.
+11. `enable` clears both fields.
+12. `remove` without `confirm` counts transactions, pockets, and invites.
+13. It replies with the counts and asks for `confirm`.
+14. `remove` with `confirm` calls `_erase_user()`.
+15. `_erase_user()` deletes transactions, then pockets, then invites created or used.
+16. It deletes the `sender_state` row, then the User row.
+17. The only Admin cannot be disabled or removed.
+
+## Use Case 15: Daily Purge
+
+Cloud Scheduler calls `POST /tasks/purge`.
+
+Function flow:
+
+1. `purge_task()` reads the `X-Purge-Token` header.
+2. It compares the header to `PURGE_TOKEN` with `hmac.compare_digest()`.
+3. A missing or wrong token returns error 403.
+4. `access.purge()` computes the cutoff two calendar months ago.
+5. `db.disabled_users_before()` reads the disabled users older than the cutoff.
+6. An Admin row is skipped with `[INFO] purge skip=admin`.
+7. Each other user goes through `_erase_user()`.
+8. A failure prints one safe `[ERROR]` line and the loop continues.
+9. `access.purge()` prints `[INFO] purge run=<n> purged=<n>`.
+10. The route returns `{"purged": <n>, "numbers": ["+628..."]}`.
 
 ## Parser Functions
 
@@ -202,7 +324,7 @@ The first pattern finds `rb` and `k` (thousands).
 The second pattern finds `jt` and `m` (millions).
 The third pattern finds a raw number.
 
-`match_alias()` finds the first word that matches an alias.
+`match_alias()` finds the first word that matches a category alias.
 It checks exact matches first. Then it checks prefix matches.
 It returns the canonical name and the remaining text.
 
@@ -217,22 +339,55 @@ It returns the start, the end, and the remaining text.
 
 `get_supabase()` creates the database client.
 
-`pocket_balance()` computes the balance of one pocket.
+`find_user()` reads one User by WhatsApp number.
 
-`pocket_money()` computes the pocket money balance as of an end date.
+`create_user()` inserts one User.
 
-`category_summary()` computes the total and the count for one category.
+`list_users()` reads every User for the owner listing.
 
-`all_category_summary()` computes the totals and the counts for all categories of one type.
+`disabled_users_before()` reads disabled Users older than a cutoff.
+
+`update_user()` changes one User row.
+
+`delete_user()` deletes one User row after its children are gone.
+
+`message_seen()` checks the global WAMID.
+
+## Ledger Functions
+
+`Ledger.add()` inserts one transaction with the owner filter.
+
+`Ledger.add_initial_balance()` writes the `[initial balance]` row.
+
+`Ledger.has_initial_balance()` checks the caller's marker.
+
+`Ledger.pocket_balance()` computes one pocket balance.
+
+`Ledger.pocket_money()` computes cumulative pocket money.
+
+`Ledger.category_summary()` returns one category total and count.
+
+`Ledger.all_category_summary()` returns all category totals and counts.
+
+`Ledger.pockets()` reads the caller's pockets once.
+
+`Ledger.create_pocket()`, `Ledger.rename_pocket()`, `Ledger.delete_pocket()` manage pockets.
+
+`Ledger.match_pocket()` matches the caller's names and aliases.
+
+`Ledger.reset()` deletes the caller's transactions.
 
 ## WhatsApp Functions
 
 `_headers()` returns the authorization headers for the Graph API.
 
 `send_message()` sends a text message to the user.
-It does not raise errors. It prints the error if the send fails.
+It does not raise errors.
+It prints status, code, subcode, and fbtrace on failure.
+It never prints the body or the recipient.
 
 ## Config Functions
 
 `_build_reverse_map()` builds the alias-to-canonical map at import time.
-It runs for the expense map, the income map, and the pocket map.
+It runs for the expense map and the income map.
+Pockets are not constants.

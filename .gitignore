@@ -9,7 +9,11 @@ __pycache__/
 issues/
 learning-records/
 reference/
+.scratch/
+assets/migrations
+.vscode/
 
 # Excluded files
 DEPLOY.md
 lessons/
+show-me-project-state.html

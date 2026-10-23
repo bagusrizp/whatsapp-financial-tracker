@@ -1,18 +1,20 @@
 """
 WhatsApp Financial Tracker — FastAPI webhook entry point.
-Deploy to Cloud Run.  Reads all secrets from environment variables.
+Deploy to Cloud Run. Reads all secrets from environment variables.
 """
-import os
-import hmac
 import hashlib
+import hmac
 import json
+import os
 
 from fastapi import FastAPI, Request, Query, HTTPException
 from fastapi.responses import PlainTextResponse, Response
 
+import access
+import db
 from db import get_supabase
+from handlers import process_message, COMMAND_MAP
 from whatsapp import send_message
-from handlers import process_message
 
 app = FastAPI()
 
@@ -40,7 +42,7 @@ async def webhook_verify(
 @app.post("/webhook")
 async def webhook_post(request: Request):
     """Receive a WhatsApp message notification from Meta.
-    Verifies HMAC, parses JSON, checks idempotency, dispatches command, replies."""
+    Verifies HMAC, parses JSON, dedupes, dispatches, and replies."""
     # 1. Read raw body once (needed for HMAC and JSON parse)
     raw_body = await request.body()
 
@@ -55,47 +57,98 @@ async def webhook_post(request: Request):
     except json.JSONDecodeError:
         raise HTTPException(status_code=400)
 
-    # 4. Iterate all messages in the webhook payload
-    supabase = get_supabase()
+    # 4. Build one client for the whole payload
+    try:
+        supabase = get_supabase()
+    except Exception as exc:
+        _log_error(exc, "-", "-")
+        raise HTTPException(status_code=500)
+
+    # 5. Iterate all messages in the webhook payload
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             if change.get("field") != "messages":
                 continue
             value = change.get("value", {})
             for msg in value.get("messages", []):
+                print(f"[INFO] inbound type={msg.get('type')}")
+
                 if msg.get("type") != "text":
                     continue
 
-                user_id = msg.get("from", "")
+                whatsapp_number = msg.get("from", "")
                 wamid = msg.get("id", "")
                 body = msg.get("text", {}).get("body", "")
+                command = _command_word(body)
 
-                # 5. Idempotency check — skip duplicate deliveries
-                dup = (
-                    supabase.table("transactions")
-                    .select("id")
-                    .eq("wamid", wamid)
-                    .execute()
-                )
-                if dup.data:
-                    continue
-
-                # 6. Parse and execute the command
                 try:
-                    reply = await process_message(supabase, user_id, wamid, body)
-                except Exception as e:
-                    print(f"[ERROR] process_message: {e}")
-                    raise HTTPException(status_code=500)
+                    if db.message_seen(supabase, wamid):
+                        continue
 
-                # 7. Send the reply back to the user on WhatsApp
-                await send_message(user_id, reply)
+                    reply = await process_message(
+                        supabase, whatsapp_number, wamid, body
+                    )
+                    if reply is not None:
+                        await send_message(whatsapp_number, reply)
+                except Exception as exc:
+                    _log_error(exc, command, wamid)
+                    raise HTTPException(status_code=500)
 
     return Response(status_code=200)
 
 
 # ---------------------------------------------------------------------------
-# HMAC verification helper
+# Daily purge route (Cloud Scheduler)
 # ---------------------------------------------------------------------------
+
+@app.post("/tasks/purge")
+async def purge_task(request: Request):
+    """Erase disabled users whose two-month clock has run."""
+    token = request.headers.get("X-Purge-Token", "")
+    expected = os.getenv("PURGE_TOKEN", "")
+    if not expected or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=403)
+
+    try:
+        supabase = get_supabase()
+        numbers = access.purge(supabase)
+    except Exception as exc:
+        print(
+            f"[ERROR] purge type={type(exc).__name__} "
+            f"code={getattr(exc, 'code', '-')}"
+        )
+        raise HTTPException(status_code=500)
+
+    return {"purged": len(numbers), "numbers": numbers}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _command_word(body: str) -> str:
+    """Return a known command word, 'unknown', or '-' for an empty body."""
+    text = body.strip()
+    if not text:
+        return "-"
+    word = text.split(maxsplit=1)[0].lower()
+    known = (
+        set(COMMAND_MAP)
+        | set(access.ADMIN_COMMANDS)
+        | access.JOIN_WORDS
+        | {"menu", "help", "bantuan"}
+    )
+    return word if word in known else "unknown"
+
+
+def _log_error(exc: Exception, command: str, wamid: str) -> None:
+    """Log one safe line. Never include the exception text or a row."""
+    code = getattr(exc, "code", None)
+    print(
+        f"[ERROR] cmd={command} wamid={wamid} "
+        f"type={type(exc).__name__} code={code if code is not None else '-'}"
+    )
+
 
 def _verify_signature(raw_body: bytes, header: str) -> bool:
     """Check the X-Hub-Signature-256 header against the raw request body."""
