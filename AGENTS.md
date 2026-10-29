@@ -7,7 +7,7 @@ Invite-only multi-user WhatsApp cashflow tracker, built as a portfolio side proj
 - Identity is the WhatsApp number (`msg["from"]`, digits only). Each approved number owns an isolated ledger.
 - Access comes from a single-use invite code. The owner creates codes with `invite`; a stranger redeems one with `join <CODE>`.
 - One user holds `role = 'admin'`: the owner. The owner sees names and numbers, never balances.
-- Amounts are Indonesian rupiah, often in shorthand (`50rb` = 50,000; `1.5jt` = 1,500,000).
+- Amounts are Indonesian rupiah, often in shorthand (`50rb` = 50,000; `1.5jt` = 1,500,000) or dotted groups (`5.000.000` = 5,000,000).
 - Domain vocabulary and invariants live in `CONTEXT.md` (keep it in sync when touching domain logic): balances are **computed, never stored**; pockets are per-user data; months are report filters only (no rollover/transition).
 
 ## Architecture & Data Flow
@@ -27,7 +27,7 @@ Inbound message flow (per `FLOW.md` and `.scratch/multi-user-auth/`):
    - Disabled user: refusal line, `[INFO] disabled write number=...`.
    - Registered number sending `join`: `You are already registered.`
    - Admin words: only for `role == 'admin'`; a normal user gets the unknown-command text.
-   - `menu`/`help` → English help; `bantuan` → Indonesian help. Admin gets the owner block too.
+   - `menu`/`help` → English menu index; `bantuan` → Indonesian index. A second word selects one guide (`menu expense`, `bantuan pengeluaran`); an unknown topic lists the valid words. An Admin index adds `menu owner`; a normal user gets the unknown-command text for it.
    - Normal command → build `Ledger(supabase, user["id"])`; dispatch `COMMAND_MAP`; handlers take `(ledger, wamid, rest)`.
    - Returns `str | None`.
 7. `main.py` sends the reply via `whatsapp.send_message` only when the reply is not `None`.
@@ -102,7 +102,7 @@ Create one Cloud Scheduler HTTP job, daily at 03:00 Asia/Jakarta, `POST` to `htt
 - **Access** (`access.py`): owns `invites`, `sender_state`, the `join` flow, and the owner commands. `db.py` owns `users` and the WAMID check. `ledger.py` owns `transactions` and `pockets`.
 - **Error handling**: user-facing errors are ordinary reply strings with backticked suggestions. The gate returns `REFUSAL_TEXT`; normal users see `UNKNOWN_COMMAND_TEXT` for owner words. Exceptions are only for Meta-facing failures: 403 (HMAC/token), 400 (bad JSON), 500 (handler crash — Meta retries). `whatsapp.send_message` logs failures and never raises.
 - **Logging**: no `logging` module. `main.py` prints `[INFO] inbound type=<type>`, `[INFO] disabled write number=<digits>`, `[ERROR] cmd=<known|unknown> wamid=<id> type=<Class> code=<code|->`. `access.purge` prints `[INFO] purge run=<n> purged=<n>` and `[INFO] purge skip=admin`. `whatsapp.py` prints status, Meta code, subcode, and fbtrace only. **Never log a message body, a sender number in an error line, a transaction row, or a secret.**
-- **Parsing** (`parser.py`): amount patterns tried in fixed order — `rb`|`k` (×1000), `jt`|`m` (×1,000,000), then raw `\d+(\.\d{1,2})?`. `match_alias` matches exact-then-prefix (known quirk: short words over-match, e.g. `f` → freelance). Report time filters: this/last week, this/last month, `all`, named month with optional year; default = current month; end-exclusive `.lt` on `created_at`. Month matching is whole-word and accepts full English names.
+- **Parsing** (`parser.py`): one amount regex — optional suffix `rb`|`k` (×1000) or `jt`|`m` (×1,000,000); a dot before exactly three digits is a thousands separator (`5.000.000` → 5,000,000), other dots stay decimal (`50000.00` → 50,000). `match_alias` matches exact-then-prefix (known quirk: short words over-match, e.g. `f` → freelance). Report time filters: this/last week, this/last month, `all`, named month with optional year; default = current month; end-exclusive `.lt` on `created_at`. Month matching is whole-word and accepts full English names.
 - **Pockets**: names match `^[a-z0-9_]{1,20}$`; aliases are single lowercase words in the command grammar; the owner migration also carries multi-word aliases. Matching is exact phrase first, then longest prefix, against the caller's rows only. Cap is 20. `rename` rewrites the caller's savings transactions; `remove` requires a zero balance; `reset` keeps pockets; `init` creates a missing pocket and writes `[initial balance]`.
 - **Report precedence**: time words → explicit kind word (`income`/`expense` and Bahasa twins) → savings pocket → pocket money → expense category → income category → full report. An explicit kind word outranks a pocket. Pocket money is cumulative as of the report end.
 - **Taxonomy** (`config.py`): canonical → alias dicts (`EXPENSE_ALIASES`, `INCOME_ALIASES`) with auto-built reverse maps; aliases are bilingual. **Change categories by editing `config.py` only**; pockets are database rows, not constants. Replies echo canonical English names with `format_rupiah` dot formatting (`Rp 50.000`).
@@ -120,7 +120,7 @@ Create one Cloud Scheduler HTTP job, daily at 03:00 Asia/Jakarta, `POST` to `htt
 |`access.py`|`invites` and `sender_state`; `join`; stranger limits; owner commands; purge|
 |`ledger.py`|`Ledger`: every owner-scoped `transactions` and `pockets` statement|
 |`parser.py`|Pure text parsing: `extract_amount`, `match_alias`, category matching, `parse_time_filter`, `format_rupiah`|
-|`config.py`|Category alias maps, `MONTH_NAMES`, Asia/Jakarta `WATZ`, fixed replies, English and Indonesian help texts, owner help block|
+|`config.py`|Category alias maps, `MONTH_NAMES`, Asia/Jakarta `WATZ`, fixed replies, English and Indonesian menu guides, owner help block|
 |`db.py`|`get_supabase()` factory; `find_user`, `create_user`, `list_users`, `disabled_users_before`, `update_user`, `delete_user`, `message_seen`|
 |`whatsapp.py`|Outbound Graph API v22.0 text sends via httpx; safe failure log|
 |`assets/schema.sql`|Target DDL: `users`, `transactions`, `invites`, `sender_state`, `pockets`; RLS; revokes|

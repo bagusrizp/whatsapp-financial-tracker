@@ -13,7 +13,9 @@ import access
 import db
 from config import (
     WATZ, EXPENSE_ALIASES, INCOME_ALIASES,
-    HELP_TEXT, HELP_TEXT_ID, ADMIN_HELP_TEXT, ADMIN_HELP_TEXT_ID,
+    MENU_INDEX, MENU_INDEX_ID, MENU_TOPICS, MENU_TOPIC_ALIASES,
+    MENU_CHOICES, MENU_CHOICES_ID, MENU_OWNER_LINK, MENU_OWNER_LINK_ID,
+    ADMIN_HELP_TEXT, ADMIN_HELP_TEXT_ID,
     REFUSAL_TEXT, ALREADY_REGISTERED_TEXT, UNKNOWN_COMMAND_TEXT,
 )
 from ledger import Ledger
@@ -475,6 +477,34 @@ COMMAND_MAP: dict[str, object] = {
 }
 
 
+def _menu_reply(rest: str, indonesian: bool, is_admin: bool) -> str:
+    """Return the menu index or one guide. The owner guide is admin-only."""
+    index = MENU_INDEX_ID if indonesian else MENU_INDEX
+    if is_admin:
+        link = MENU_OWNER_LINK_ID if indonesian else MENU_OWNER_LINK
+        index = f"{index}\n\n{link}"
+
+    words = rest.split(maxsplit=1)
+    if not words:
+        return index
+
+    topic_raw = words[0].lower()
+    topic = MENU_TOPIC_ALIASES.get(topic_raw)
+    if topic is None:
+        choices = MENU_CHOICES_ID if indonesian else MENU_CHOICES
+        if indonesian:
+            return f"Tidak ada panduan '{topic_raw}'.\nPilih: {choices}"
+        return f"I have no guide called '{topic_raw}'.\nChoose: {choices}"
+
+    if topic == "owner":
+        if not is_admin:
+            return UNKNOWN_COMMAND_TEXT
+        return ADMIN_HELP_TEXT_ID if indonesian else ADMIN_HELP_TEXT
+
+    english, bahasa = MENU_TOPICS[topic]
+    return bahasa if indonesian else english
+
+
 async def process_message(
     supabase: Client, whatsapp_number: str, wamid: str, body: str
 ) -> str | None:
@@ -504,12 +534,9 @@ async def process_message(
         return access.ADMIN_COMMANDS[command](supabase, user, wamid, rest)
 
     if command in ("menu", "help", "bantuan"):
-        indonesian = command == "bantuan"
-        base = HELP_TEXT_ID if indonesian else HELP_TEXT
-        if user.get("role") == "admin":
-            extra = ADMIN_HELP_TEXT_ID if indonesian else ADMIN_HELP_TEXT
-            return f"{base}\n\n{extra}"
-        return base
+        return _menu_reply(
+            rest, command == "bantuan", user.get("role") == "admin"
+        )
 
     if not text:
         return "Send a command. Type `menu` to see what I can do."

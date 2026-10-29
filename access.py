@@ -15,7 +15,7 @@ from supabase import Client
 import db
 from config import (
     WATZ, REFUSAL_TEXT, INVALID_CODE_TEXT, ALREADY_REGISTERED_TEXT,
-    HELP_TEXT,
+    MENU_INDEX,
 )
 from ledger import Ledger
 
@@ -296,7 +296,7 @@ def join(supabase: Client, number: str, text: str) -> str | None:
 
     _clear_sender_state(supabase, number)
     display = name or _last_five(number)
-    return f"Welcome, {display}.\n\n{HELP_TEXT}"
+    return f"Welcome, {display}.\n\n{MENU_INDEX}"
 
 
 # ---------------------------------------------------------------------------

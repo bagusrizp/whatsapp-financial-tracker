@@ -16,7 +16,7 @@ The system has 8 modules.
 | `parser.py` | Text parsing. It extracts the amount, the category, and the time. |
 | `db.py` | Client factory, user lookups, and the global WAMID check. |
 | `whatsapp.py` | Message sending. It sends replies to WhatsApp. |
-| `config.py` | Constants. It holds the categories, the aliases, the reply text, and the help text. |
+| `config.py` | Constants. It holds the categories, the aliases, the reply text, and the menu guides. |
 
 ## Use Case 1: Webhook Verification (GET)
 
@@ -101,7 +101,7 @@ Function flow:
 12. The UPDATE requires `used_by IS NULL` and `revoked_at IS NULL`.
 13. If the UPDATE changes no row, it deletes the fresh User row and returns the same failure text.
 14. On success, it deletes the `sender_state` row.
-15. It returns a welcome line with the name or the last five digits, then `HELP_TEXT`.
+15. It returns a welcome line with the name or the last five digits, then `MENU_INDEX`.
 
 ## Use Case 5: Dispatch a Command
 
@@ -113,15 +113,18 @@ Function flow:
 2. If the text is empty and the user exists, it asks the user to type `menu`.
 3. It splits the text into the command word and the rest.
 4. It sets the command word to lowercase.
-5. If the command is `menu`, `help`, or `bantuan`, it returns the help text.
-6. `menu` and `help` return English. `bantuan` returns Indonesian.
-7. An Admin also gets the owner help block.
-8. It checks `ADMIN_COMMANDS` before the normal map.
-9. A non-Admin gets the unknown-command text for an owner word.
-10. It looks up the command word in `COMMAND_MAP`.
-11. If the command is unknown, it returns the unknown-command text.
-12. It builds `Ledger(supabase, user["id"])`.
-13. It calls the handler with the Ledger, the wamid, and the rest of the text.
+5. If the command is `menu`, `help`, or `bantuan`, it calls `_menu_reply()`.
+6. The command word sets the language. `menu` and `help` use English. `bantuan` uses Indonesian.
+7. `_menu_reply()` reads the first word of the rest as the topic. The topic word can be English or Bahasa.
+8. No topic returns the index. A known topic returns one guide.
+9. An unknown topic lists the valid topic words.
+10. The Admin index adds the `menu owner` line. A non-Admin gets the unknown-command text for it.
+11. It checks `ADMIN_COMMANDS` before the normal map.
+12. A non-Admin gets the unknown-command text for an owner word.
+13. It looks up the command word in `COMMAND_MAP`.
+14. If the command is unknown, it returns the unknown-command text.
+15. It builds `Ledger(supabase, user["id"])`.
+16. It calls the handler with the Ledger, the wamid, and the rest of the text.
 
 ## Use Case 6: Log an Expense
 
@@ -130,7 +133,7 @@ The user sends `expense 50rb food lunch`.
 Function flow:
 
 1. `handle_expense()` calls `extract_amount()`.
-2. `extract_amount()` tries `rb`/`k`, then `jt`/`m`, then a raw number.
+2. `extract_amount()` finds the number, the optional `rb`/`k`/`jt`/`m` suffix, and the dotted thousands groups.
 3. If there is no amount, `handle_expense()` returns an error message.
 4. `handle_expense()` calls `match_expense_category()`.
 5. `match_expense_category()` calls `match_alias()` with `EXPENSE_MAP`.
@@ -319,10 +322,10 @@ Function flow:
 
 ## Parser Functions
 
-`extract_amount()` tries three amount patterns in order.
-The first pattern finds `rb` and `k` (thousands).
-The second pattern finds `jt` and `m` (millions).
-The third pattern finds a raw number.
+`extract_amount()` finds one number with an optional suffix.
+A dot before exactly three digits is a thousands separator: `5.000.000` → 5000000.
+Other dots stay decimal: `50000.00` → 50000.
+The suffix `rb` or `k` multiplies by 1000. `jt` or `m` multiplies by 1,000,000.
 
 `match_alias()` finds the first word that matches a category alias.
 It checks exact matches first. Then it checks prefix matches.

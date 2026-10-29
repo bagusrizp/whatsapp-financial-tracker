@@ -8,11 +8,39 @@
 | Unknown number, `join <CODE> [name]` | Welcome line, then the help text |
 | `join` with an unknown, used, revoked, or expired code | `That code is not valid.` |
 | Registered number, `join` | `You are already registered.` |
-| `menu` / `help` | English help text. An Admin also sees the owner commands. |
-| `bantuan` | Indonesian help text. An Admin also sees the owner commands. |
+| `menu` / `help` | English menu index. An Admin also sees the `menu owner` line. |
+| `bantuan` | Indonesian menu index. An Admin also sees the `bantuan pemilik` line. |
+| `menu <topic>` / `help <topic>` | One English guide. The topic word can be English or Bahasa. |
+| `bantuan <topic>` | One Indonesian guide. The topic word can be English or Bahasa. |
 | Unrecognized message | `Not sure what you mean. Type \`menu\` to see what I can do.` |
 
 A normal user who types an owner command receives the unknown-command text. The owner surface stays hidden.
+
+## Menu
+
+The menu goes top down. The first message is a list of guides. The second message is one guide.
+
+Topics: `expense`, `income`, `pocket`, `save`, `withdraw`, `report`, `init`, `reset`, and `owner`.
+Each topic accepts its command twins: `pengeluaran`/`keluar`, `pemasukan`/`masuk`, `kantong`, `tabung`/`simpan`, `ambil`/`tarik`, `laporan`/`ringkasan`, `hapus`, and `pemilik`.
+`menu food` or `menu makanan` also opens the expense guide.
+
+The command word sets the language. `menu expense` answers in English. `bantuan pengeluaran` answers in Bahasa Indonesia.
+
+| What you type | What happens |
+|---|---|
+| `menu` | The 8 guides, one line each |
+| `menu expense` | The expense format, all 9 categories, the aliases, and the category differences |
+| `menu income` | The income format, all 5 sources, and the source differences |
+| `menu pocket` | Pocket commands, name rules, and the pocket-versus-category difference |
+| `menu save` | `save` format and the pocket prerequisite |
+| `menu withdraw` | `withdraw` format and `withdraw all` |
+| `menu report` | Report scopes, time words, and the read order |
+| `menu init` | Opening balances, one time per user |
+| `menu reset` | What is deleted and what stays |
+| `menu owner` | The owner commands. Admin only; a normal user gets the unknown-command text |
+| `menu food` | `I have no guide called 'food'.` then the valid topic words |
+
+`join` welcomes the new user with `MENU_INDEX`, not the full command list.
 
 ## Parser design
 
@@ -21,6 +49,7 @@ Commands are **prefix-keyword dispatched**: the first word determines the action
 Amount shorthand:
 - `50rb` / `50k` → 50000
 - `1.5jt` / `1.5m` → 1500000
+- `5.000` / `5.000.000` → 5000 / 5000000 (dot groups of three are thousands)
 - `50000` / `50000.00` → raw number
 
 Savings pockets are per-user data. Each user defines their own names and aliases. The owner's migrated pockets are `personal`, `marriage`, and `joint`; a new user starts with zero pockets.

@@ -9,24 +9,38 @@ from config import (
     WATZ, MONTH_NAMES, EXPENSE_MAP, INCOME_MAP,
 )
 
-# --- Amount patterns (tried in order; raw-number pattern must be last) ---
-AMOUNT_PATTERNS: list[tuple[re.Pattern, int]] = [
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:rb|k)\b", re.IGNORECASE), 1_000),
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:jt|m)\b",  re.IGNORECASE), 1_000_000),
-    (re.compile(r"(\d+(?:\.\d{1,2})?)\b"),                         1),
-]
+# --- Amount parsing ---
+# A dotted group of three digits is a thousands separator: 5.000.000 → 5000000.
+# A dot with one or two digits stays a decimal: 50000.00 → 50000.
+AMOUNT_RE = re.compile(
+    r"(?<![\d.])"
+    r"(\d{1,3}(?:\.\d{3})+|\d+(?:\.\d+)?)"
+    r"\s*(rb|k|jt|m)?\b",
+    re.IGNORECASE,
+)
+AMOUNT_MULTIPLIERS = {"rb": 1_000, "k": 1_000, "jt": 1_000_000, "m": 1_000_000}
+THOUSANDS_RE = re.compile(r"\d{1,3}(?:\.\d{3})+")
+
+
+def _parse_number(raw: str) -> float:
+    """Read `5.000.000` as 5000000 and `50000.00` as 50000."""
+    if THOUSANDS_RE.fullmatch(raw):
+        return float(raw.replace(".", ""))
+    return float(raw)
 
 
 def extract_amount(text: str) -> tuple[int | None, str]:
     """Pull the first amount from text.  Returns (amount, remaining_text)."""
-    for pattern, multiplier in AMOUNT_PATTERNS:
-        match = pattern.search(text)
-        if match:
-            value = int(float(match.group(1)) * multiplier)
-            rest = (text[: match.start()] + " " + text[match.end():]).strip()
-            rest = re.sub(r"\s+", " ", rest)
-            return value, rest
-    return None, text
+    match = AMOUNT_RE.search(text)
+    if match is None:
+        return None, text
+
+    suffix = (match.group(2) or "").lower()
+    multiplier = AMOUNT_MULTIPLIERS.get(suffix, 1)
+    value = int(_parse_number(match.group(1)) * multiplier)
+    rest = (text[: match.start()] + " " + text[match.end():]).strip()
+    rest = re.sub(r"\s+", " ", rest)
+    return value, rest
 
 
 def match_alias(text: str, alias_map: dict[str, str]) -> tuple[str | None, str]:
