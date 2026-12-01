@@ -13,7 +13,7 @@ from fastapi.responses import PlainTextResponse, Response
 import access
 import db
 from db import get_supabase
-from handlers import process_message, COMMAND_MAP
+from handlers import command_word, process_message
 from whatsapp import send_message
 
 app = FastAPI()
@@ -79,7 +79,7 @@ async def webhook_post(request: Request):
                 whatsapp_number = msg.get("from", "")
                 wamid = msg.get("id", "")
                 body = msg.get("text", {}).get("body", "")
-                command = _command_word(body)
+                command = command_word(body)
 
                 try:
                     if db.message_seen(supabase, wamid):
@@ -125,21 +125,6 @@ async def purge_task(request: Request):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _command_word(body: str) -> str:
-    """Return a known command word, 'unknown', or '-' for an empty body."""
-    text = body.strip()
-    if not text:
-        return "-"
-    word = text.split(maxsplit=1)[0].lower()
-    known = (
-        set(COMMAND_MAP)
-        | set(access.ADMIN_COMMANDS)
-        | access.JOIN_WORDS
-        | {"menu", "help", "bantuan"}
-    )
-    return word if word in known else "unknown"
-
 
 def _log_error(exc: Exception, command: str, wamid: str) -> None:
     """Log one safe line. Never include the exception text or a row."""

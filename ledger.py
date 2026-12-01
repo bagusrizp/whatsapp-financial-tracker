@@ -4,7 +4,27 @@ Owner-scoped ledger.
 Every statement against the transactions table lives here. Each one carries
 the caller's user_id, so a handler cannot query across users.
 """
+from dataclasses import dataclass
+from datetime import datetime
+
 from supabase import Client
+
+
+@dataclass(frozen=True)
+class Summary:
+    """One report snapshot: category totals, pocket balances, pocket money."""
+
+    income: dict[str, tuple[int, int]]
+    expense: dict[str, tuple[int, int]]
+    pockets: dict[str, int]
+    pocket_money: int
+
+
+def _timestamp(value) -> datetime:
+    """Parse a Supabase timestamp into an aware datetime."""
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
 class Ledger:
@@ -170,6 +190,59 @@ class Ledger:
                 previous_count + 1,
             )
         return result
+
+    def summary(self, start=None, end=None) -> Summary:
+        """Return one report snapshot in a single read.
+
+        Category totals cover [start, end). Pocket balances cover all time.
+        Pocket money is cumulative as of end. Pass both bounds or neither.
+        """
+        rows = (
+            self._supabase.table("transactions")
+            .select("type, amount, category, description, created_at")
+            .eq("user_id", self._user_id)
+            .execute()
+        ).data
+
+        income: dict[str, tuple[int, int]] = {}
+        expense: dict[str, tuple[int, int]] = {}
+        balances: dict[str, int] = {}
+        pocket_money = 0
+
+        for row in rows:
+            tx_type = row["type"]
+            amount = int(row["amount"])
+            category = row["category"]
+
+            if tx_type in ("savings_allocation", "savings_withdrawal"):
+                delta = amount if tx_type == "savings_allocation" else -amount
+                balances[category] = balances.get(category, 0) + delta
+
+            created = None if end is None else _timestamp(row["created_at"])
+            in_window = created is None or (
+                (start is None or created >= start) and created < end
+            )
+
+            if in_window and tx_type in ("income", "expense"):
+                bucket = income if tx_type == "income" else expense
+                total, count = bucket.get(category, (0, 0))
+                bucket[category] = (total + amount, count + 1)
+
+            if (created is None or created < end) and (
+                row["description"] != "[initial balance]"
+            ):
+                if tx_type == "income":
+                    pocket_money += amount
+                elif tx_type in ("savings_allocation", "expense"):
+                    pocket_money -= amount
+                elif tx_type == "savings_withdrawal":
+                    pocket_money += amount
+
+        pockets = {
+            pocket["name"]: balances.get(pocket["name"], 0)
+            for pocket in self.pockets()
+        }
+        return Summary(income, expense, pockets, pocket_money)
 
     # --- pockets ------------------------------------------------------------
 

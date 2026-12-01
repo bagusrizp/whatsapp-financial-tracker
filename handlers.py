@@ -21,7 +21,7 @@ from config import (
 from ledger import Ledger
 from parser import (
     extract_amount, match_expense_category, match_income_category,
-    format_rupiah, parse_time_filter, time_label,
+    format_rupiah, parse_time_filter,
 )
 
 POCKET_NAME_RE = re.compile(r"^[a-z0-9_]{1,20}$")
@@ -152,9 +152,9 @@ async def handle_withdraw(ledger: Ledger, wamid: str, text: str) -> str:
 async def handle_report(ledger: Ledger, wamid: str, text: str) -> str:
     """Show balances and summaries. Time, scope, pocket, category, full."""
     now = datetime.now(WATZ)
-    start, end, text = parse_time_filter(text, now)
+    window, text = parse_time_filter(text, now)
     text = text.strip()
-    label = time_label(start, end)
+    start, end, label = window.start, window.end, window.label
 
     # 2. Explicit kind word outranks a pocket.
     words = text.split()
@@ -247,42 +247,36 @@ async def handle_report(ledger: Ledger, wamid: str, text: str) -> str:
         return f"You have no pocket called {text}.\n{_pocket_list(ledger)}"
 
     # 7. Full report.
+    snapshot = ledger.summary(start, end)
     lines = [f"📊 *Report {label}*", ""]
 
-    income_categories = ledger.all_category_summary("income", start, end)
-    total_income = sum(value[0] for value in income_categories.values())
+    total_income = sum(value[0] for value in snapshot.income.values())
     lines.append(f"*Income:* Rp {format_rupiah(total_income)}")
-    for category in sorted(income_categories):
-        total, count = income_categories[category]
+    for category in sorted(snapshot.income):
+        total, count = snapshot.income[category]
         lines.append(
             f"  {category.title()}: Rp {format_rupiah(total)} ({count})"
         )
 
     lines.append("")
 
-    expense_categories = ledger.all_category_summary("expense", start, end)
-    total_expense = sum(value[0] for value in expense_categories.values())
+    total_expense = sum(value[0] for value in snapshot.expense.values())
     lines.append(f"*Expenses:* Rp {format_rupiah(total_expense)}")
-    for category in sorted(expense_categories):
-        total, count = expense_categories[category]
+    for category in sorted(snapshot.expense):
+        total, count = snapshot.expense[category]
         lines.append(
             f"  {category.title()}: Rp {format_rupiah(total)} ({count})"
         )
 
     lines.append("")
 
-    pockets = ledger.pockets()
-    if pockets:
-        for pocket_row in pockets:
-            balance = ledger.pocket_balance(pocket_row["name"])
-            lines.append(
-                f"*{pocket_row['name'].title()}:* Rp {format_rupiah(balance)}"
-            )
+    if snapshot.pockets:
+        for name, balance in snapshot.pockets.items():
+            lines.append(f"*{name.title()}:* Rp {format_rupiah(balance)}")
     else:
         lines.append("No pockets yet. Make one with: `pocket add travel`")
 
-    pocket_money = ledger.pocket_money(end)
-    lines.append(f"*Pocket money:* Rp {format_rupiah(pocket_money)}")
+    lines.append(f"*Pocket money:* Rp {format_rupiah(snapshot.pocket_money)}")
 
     return "\n".join(lines)
 
@@ -475,6 +469,24 @@ COMMAND_MAP: dict[str, object] = {
     "reset":        handle_reset,
     "hapus":        handle_reset,
 }
+
+_KNOWN_COMMANDS = (
+    frozenset(COMMAND_MAP)
+    | frozenset(access.ADMIN_COMMANDS)
+    | access.JOIN_WORDS
+)
+
+
+def command_word(body: str) -> str:
+    """Return a known command word, 'unknown', or '-' for an empty body.
+
+    Safe to log: the result is a fixed word, never the message body.
+    """
+    text = body.strip()
+    if not text:
+        return "-"
+    word = text.split(maxsplit=1)[0].lower()
+    return word if word in _KNOWN_COMMANDS else "unknown"
 
 
 def _menu_reply(rest: str, indonesian: bool, is_admin: bool) -> str:

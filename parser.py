@@ -3,6 +3,7 @@ Message parsing: amount extraction, category matching, and time filters.
 Pockets are per-user data. Their matching lives in Ledger.
 """
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from config import (
@@ -75,9 +76,24 @@ def format_rupiah(n) -> str:
     return f"{int(n):,}".replace(",", ".")
 
 
-def parse_time_filter(text: str, now: datetime) -> tuple[datetime | None, datetime | None, str]:
+@dataclass(frozen=True)
+class TimeRange:
+    """One report window and the words that name it.
+
+    start and end are both None for all time. end is exclusive.
+    """
+
+    start: datetime | None
+    end: datetime | None
+    label: str
+
+
+def parse_time_filter(text: str, now: datetime) -> tuple[TimeRange, str]:
     """Extract a time range from report text.
-    Returns (start, end, remaining_text).  (None, None) = all time."""
+
+    Returns (window, remaining_text). The label is decided here, where the
+    words that produced the window are still known.
+    """
     lowered_text = text.lower()
     rest = text
 
@@ -85,28 +101,29 @@ def parse_time_filter(text: str, now: datetime) -> tuple[datetime | None, dateti
         start = now - timedelta(days=now.weekday())
         start = start.replace(hour=0, minute=0, second=0, microsecond=0)
         rest = re.sub(r"this\s+week", "", text, flags=re.IGNORECASE).strip()
-        return start, now, rest
+        return TimeRange(start, now, "(this week)"), rest
 
     if "last week" in lowered_text:
         end = now - timedelta(days=now.weekday())
+        end = end.replace(hour=0, minute=0, second=0, microsecond=0)
         start = end - timedelta(days=7)
         rest = re.sub(r"last\s+week", "", text, flags=re.IGNORECASE).strip()
-        return start, end, rest
+        return TimeRange(start, end, "(last week)"), rest
 
     if "this month" in lowered_text:
         start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         rest = re.sub(r"this\s+month", "", text, flags=re.IGNORECASE).strip()
-        return start, now, rest
+        return TimeRange(start, now, f"({start.strftime('%B %Y')})"), rest
 
     if "last month" in lowered_text:
         end = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         start = (end - timedelta(days=1)).replace(day=1)
         rest = re.sub(r"last\s+month", "", text, flags=re.IGNORECASE).strip()
-        return start, end, rest
+        return TimeRange(start, end, f"({start.strftime('%B %Y')})"), rest
 
     if "all" in lowered_text.split():
         rest = re.sub(r"\ball\b", "", text, flags=re.IGNORECASE).strip()
-        return None, None, rest
+        return TimeRange(None, None, "(all time)"), rest
 
     # Named month: "juli", "july 2026"
     for name, month_num in MONTH_NAMES.items():
@@ -122,23 +139,8 @@ def parse_time_filter(text: str, now: datetime) -> tuple[datetime | None, dateti
             rest = re.sub(r"\b" + name + r"\b", "", text, flags=re.IGNORECASE)
             rest = re.sub(r"\b20\d{2}\b", "", rest, flags=re.IGNORECASE).strip()
             rest = re.sub(r"\s+", " ", rest).strip()
-            return start, end, rest
+            return TimeRange(start, end, f"({start.strftime('%B %Y')})"), rest
 
     # Default: this month
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return start, now, rest
-
-
-def time_label(start: datetime | None, end: datetime | None) -> str:
-    """Human-readable label for a time range.  Used in report replies."""
-    if start is None and end is None:
-        return "(all time)"
-    if start is None:
-        return f"(until {end.strftime('%d %b %Y')})"
-    if end is None:
-        return f"(since {start.strftime('%d %b %Y')})"
-    if (end - start).days < 8 and start.weekday() == 0:
-        return "(this week)"
-    if start.day == 1 and (end - start).days < 32:
-        return f"({start.strftime('%B %Y')})"
-    return f"({start.strftime('%d %b')} – {end.strftime('%d %b %Y')})"
+    return TimeRange(start, now, f"({start.strftime('%B %Y')})"), rest
