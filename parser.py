@@ -6,9 +6,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from config import (
-    WATZ, MONTH_NAMES, EXPENSE_MAP, INCOME_MAP,
-)
+from app.taxonomy.categories import EXPENSE_MAP, INCOME_MAP
+from config import WATZ, MONTH_NAMES
 
 # --- Amount parsing ---
 # A dotted group of three digits is a thousands separator: 5.000.000 → 5000000.

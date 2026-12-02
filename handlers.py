@@ -4,27 +4,29 @@ Command handlers and the per-message dispatcher.
 Every normal handler receives a Ledger. It cannot query another user's rows.
 Owner commands live in access.py.
 """
-import re
 from datetime import datetime
 
 from supabase import Client
 
 import access
 import db
-from config import (
-    WATZ, EXPENSE_ALIASES, INCOME_ALIASES,
-    MENU_INDEX, MENU_INDEX_ID, MENU_TOPICS, MENU_TOPIC_ALIASES,
-    MENU_CHOICES, MENU_CHOICES_ID, MENU_OWNER_LINK, MENU_OWNER_LINK_ID,
-    ADMIN_HELP_TEXT, ADMIN_HELP_TEXT_ID,
-    REFUSAL_TEXT, ALREADY_REGISTERED_TEXT, UNKNOWN_COMMAND_TEXT,
+from app.pockets.rules import MAX_POCKETS, NAME_RE
+from app.taxonomy.categories import EXPENSE_ALIASES, INCOME_ALIASES
+from app.texts.common import (
+    ALREADY_REGISTERED_TEXT, REFUSAL_TEXT, UNKNOWN_COMMAND_TEXT,
 )
+from app.texts.menu import (
+    ADMIN_HELP_TEXT, ADMIN_HELP_TEXT_ID, MENU_CHOICES, MENU_CHOICES_ID,
+    MENU_INDEX, MENU_INDEX_ID, MENU_OWNER_LINK, MENU_OWNER_LINK_ID,
+    MENU_TOPIC_ALIASES, MENU_TOPICS,
+)
+from config import WATZ
 from ledger import Ledger
 from parser import (
     extract_amount, match_expense_category, match_income_category,
     format_rupiah, parse_time_filter,
 )
 
-POCKET_NAME_RE = re.compile(r"^[a-z0-9_]{1,20}$")
 POCKET_USAGE = (
     "Usage: `pocket add travel liburan, trip` / "
     "`pocket rename travel trip` / `pocket remove travel`"
@@ -299,12 +301,12 @@ async def handle_init(ledger: Ledger, wamid: str, text: str) -> str:
         pocket, _ = ledger.match_pocket(pocket_raw)
         if pocket is None:
             name = pocket_raw.strip().lower()
-            if not POCKET_NAME_RE.fullmatch(name):
+            if not NAME_RE.fullmatch(name):
                 return (
                     f"I don't know the pocket '{pocket_raw}'. "
                     f"{_pocket_list(ledger)}"
                 )
-            if len(ledger.pockets()) >= 20:
+            if len(ledger.pockets()) >= MAX_POCKETS:
                 return "You have 20 pockets. Remove one first."
             ledger.create_pocket(name, [])
             pocket = name
@@ -343,7 +345,7 @@ def _pocket_add(ledger: Ledger, rest: str) -> str:
         return POCKET_USAGE
 
     name = parts[0].lower()
-    if not POCKET_NAME_RE.fullmatch(name):
+    if not NAME_RE.fullmatch(name):
         return "Pocket names use 1-20 lowercase letters, digits, or underscores."
 
     aliases: list[str] = []
@@ -352,7 +354,7 @@ def _pocket_add(ledger: Ledger, rest: str) -> str:
             alias = raw_alias.strip().lower()
             if not alias:
                 continue
-            if not POCKET_NAME_RE.fullmatch(alias):
+            if not NAME_RE.fullmatch(alias):
                 return "Aliases use one lowercase word, 1-20 characters."
             if alias not in aliases:
                 aliases.append(alias)
@@ -360,7 +362,7 @@ def _pocket_add(ledger: Ledger, rest: str) -> str:
     pockets = ledger.pockets()
     if any(pocket["name"] == name for pocket in pockets):
         return f"You already have a pocket called {name}."
-    if len(pockets) >= 20:
+    if len(pockets) >= MAX_POCKETS:
         return "You have 20 pockets. Remove one first."
 
     taken: set[str] = set()
@@ -387,7 +389,7 @@ def _pocket_rename(ledger: Ledger, rest: str) -> str:
         return "Usage: `pocket rename travel trip`"
 
     old_raw, new = parts[0], parts[1].lower()
-    if not POCKET_NAME_RE.fullmatch(new):
+    if not NAME_RE.fullmatch(new):
         return "Pocket names use 1-20 lowercase letters, digits, or underscores."
 
     old, _ = ledger.match_pocket(old_raw)

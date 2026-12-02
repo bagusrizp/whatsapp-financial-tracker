@@ -13,10 +13,11 @@ from datetime import datetime, timedelta, timezone
 from supabase import Client
 
 import db
-from config import (
-    WATZ, REFUSAL_TEXT, INVALID_CODE_TEXT, ALREADY_REGISTERED_TEXT,
-    MENU_INDEX,
+from app.texts.common import (
+    ALREADY_REGISTERED_TEXT, INVALID_CODE_TEXT, REFUSAL_TEXT,
 )
+from app.texts.menu import MENU_INDEX
+from config import WATZ
 from ledger import Ledger
 
 JOIN_WORDS = {"join", "gabung", "daftar"}

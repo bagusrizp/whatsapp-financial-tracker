@@ -14,7 +14,7 @@ import access
 import db
 from db import get_supabase
 from handlers import command_word, process_message
-from whatsapp import send_message
+from app.transport.whatsapp import send_message
 
 app = FastAPI()
 
