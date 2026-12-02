@@ -353,3 +353,7 @@ ADMIN_HELP_TEXT_ID = """*Perintah pemilik:*
 `enable +6281234567890` — aktifkan pengguna
 `remove +6281234567890` — pratinjau hapus
 `remove +6281234567890 confirm` — hapus pengguna"""
+
+# --- Menu: unknown guide ---
+MENU_NO_GUIDE = "I have no guide called '{topic}'.\nChoose: {choices}"
+MENU_NO_GUIDE_ID = "Tidak ada panduan '{topic}'.\nPilih: {choices}"

@@ -14,7 +14,7 @@ import access
 from app.db.client import get_supabase
 from app.ledger.store import message_seen
 from app.transport.whatsapp import send_message
-from handlers import command_word, process_message
+from app.conversation.dispatch import command_word, process_message
 
 app = FastAPI()
 
