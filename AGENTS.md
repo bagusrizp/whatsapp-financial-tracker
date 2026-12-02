@@ -56,7 +56,7 @@ All docs assume a bash-style shell. The runbook (`DEPLOY.md`) has no venv step â
 ```bash
 pip install -r requirements.txt
 cp .env.example .env        # then fill the 7 vars
-uvicorn main:app --port 8080
+uvicorn app.main:app --port 8080
 ```
 
 On Windows, `tzdata` is installed by `requirements.txt` so `ZoneInfo("Asia/Jakarta")` resolves.

@@ -52,7 +52,6 @@ LAYERS: dict[str, int] = {
     "app.conversation": 6,
     "app.webhook": 7,
     "app.main": 8,
-    "main": 8,
 }
 
 # Packages that must not build queries.

@@ -1,29 +1,30 @@
 """
-WhatsApp Financial Tracker — FastAPI webhook entry point.
-Deploy to Cloud Run. Reads all secrets from environment variables.
+WhatsApp webhook and purge routes.
+
+Meta posts signed JSON here; the daily Cloud Scheduler job posts the purge.
 """
 import hashlib
 import hmac
 import json
 import os
 
-from fastapi import FastAPI, Request, Query, HTTPException
+from fastapi import APIRouter, Request, Query, HTTPException
 from fastapi.responses import PlainTextResponse, Response
 
 from app.access.purge import purge
+from app.conversation.dispatch import command_word, process_message
 from app.db.client import get_supabase
 from app.ledger.store import message_seen
 from app.transport.whatsapp import send_message
-from app.conversation.dispatch import command_word, process_message
 
-app = FastAPI()
+router = APIRouter()
 
 
 # ---------------------------------------------------------------------------
 # Webhook: GET  (Meta verification handshake)
 # ---------------------------------------------------------------------------
 
-@app.get("/webhook")
+@router.get("/webhook")
 async def webhook_verify(
     hub_mode: str = Query(alias="hub.mode"),
     hub_challenge: str = Query(alias="hub.challenge"),
@@ -39,7 +40,7 @@ async def webhook_verify(
 # Webhook: POST (incoming messages)
 # ---------------------------------------------------------------------------
 
-@app.post("/webhook")
+@router.post("/webhook")
 async def webhook_post(request: Request):
     """Receive a WhatsApp message notification from Meta.
     Verifies HMAC, parses JSON, dedupes, dispatches, and replies."""
@@ -101,7 +102,7 @@ async def webhook_post(request: Request):
 # Daily purge route (Cloud Scheduler)
 # ---------------------------------------------------------------------------
 
-@app.post("/tasks/purge")
+@router.post("/tasks/purge")
 async def purge_task(request: Request):
     """Erase disabled users whose two-month clock has run."""
     token = request.headers.get("X-Purge-Token", "")
