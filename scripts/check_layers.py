@@ -1,12 +1,8 @@
 """Check the package layering rules of the finance bot.
 
-Rule: a module may import only
-  - modules inside its own package, or
-  - modules in a package at a strictly lower layer.
-
-A flat file that will split into several target packages is mapped to the
-lowest layer it will occupy. Its imports must be legal for every layer it
-belongs to, so a violation names a split the migration must make.
+A module may import only modules inside its own package, or modules in a
+package at a strictly lower layer. Each module is owned by the longest
+LAYERS prefix that matches its name.
 
 Raw Supabase queries in an access package are a violation. The access
 package must stay a flow-and-authorization layer.
@@ -36,8 +32,7 @@ SKIP_DIRS = {
     "scripts",
 }
 
-# Target package -> layer. The flat entries are the pre-move layout; delete
-# each one when its file moves into `app/`.
+# Package -> layer. A module is owned by its longest matching prefix.
 LAYERS: dict[str, int] = {
     "app": 0,
     "app.texts": 0,
@@ -134,10 +129,12 @@ def _table_calls(tree: ast.AST) -> list[tuple[int, str]]:
 
 
 def _is_query_free(package: str) -> bool:
+    """Return True when the package must not build queries."""
     return any(package == name or package.startswith(name + ".") for name in QUERY_FREE)
 
 
 def main() -> int:
+    """Check every module and print the layer table and violations."""
     files = _discover()
     if not files:
         print("No application modules found.")

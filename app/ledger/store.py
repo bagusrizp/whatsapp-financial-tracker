@@ -1,8 +1,9 @@
 """
 Owner-scoped ledger.
 
-Every statement against the transactions and pockets tables lives here.
-Each one carries the caller's user_id, so a handler cannot query across users.
+Every owner-scoped statement against the transactions and pockets tables
+lives here. The one exception is message_seen, the global WAMID check, which
+runs before the sender is known and carries no owner filter.
 """
 from supabase import Client
 
