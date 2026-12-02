@@ -19,7 +19,7 @@ from app.texts.common import (
 )
 from app.texts.menu import MENU_INDEX
 from app.parsing.time import WATZ
-from ledger import Ledger
+from app.ledger.store import Ledger
 
 JOIN_WORDS = {"join", "gabung", "daftar"}
 

@@ -23,7 +23,7 @@ from app.texts.menu import (
 from app.parsing.amounts import extract_amount, format_rupiah
 from app.parsing.matching import match_expense_category, match_income_category
 from app.parsing.time import WATZ, parse_time_filter
-from ledger import Ledger
+from app.ledger.store import Ledger
 
 POCKET_USAGE = (
     "Usage: `pocket add travel liburan, trip` / "
