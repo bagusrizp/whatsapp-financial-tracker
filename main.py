@@ -10,7 +10,7 @@ import os
 from fastapi import FastAPI, Request, Query, HTTPException
 from fastapi.responses import PlainTextResponse, Response
 
-import access
+from app.access.purge import purge
 from app.db.client import get_supabase
 from app.ledger.store import message_seen
 from app.transport.whatsapp import send_message
@@ -111,7 +111,7 @@ async def purge_task(request: Request):
 
     try:
         supabase = get_supabase()
-        numbers = access.purge(supabase)
+        numbers = purge(supabase)
     except Exception as exc:
         print(
             f"[ERROR] purge type={type(exc).__name__} "

@@ -1,7 +1,9 @@
 """Per-message gate and command dispatch."""
 from supabase import Client
 
-import access
+from app.access.admin import ADMIN_COMMANDS
+from app.access.join import JOIN_WORDS, join
+from app.access.strangers import stranger_reply
 from app.commands.registry import COMMAND_MAP
 from app.db import users
 from app.ledger.store import Ledger
@@ -17,8 +19,8 @@ from app.texts.menu import (
 
 _KNOWN_COMMANDS = (
     frozenset(COMMAND_MAP)
-    | frozenset(access.ADMIN_COMMANDS)
-    | access.JOIN_WORDS
+    | frozenset(ADMIN_COMMANDS)
+    | JOIN_WORDS
 )
 
 
@@ -73,21 +75,21 @@ async def process_message(
     user = users.find_user(supabase, whatsapp_number)
 
     if user is None:
-        if command in access.JOIN_WORDS:
-            return access.join(supabase, whatsapp_number, rest)
-        return access.stranger_reply(supabase, whatsapp_number)
+        if command in JOIN_WORDS:
+            return join(supabase, whatsapp_number, rest)
+        return stranger_reply(supabase, whatsapp_number)
 
     if user.get("disabled_at"):
         print(f"[INFO] disabled write number={whatsapp_number}")
         return REFUSAL_TEXT
 
-    if command in access.JOIN_WORDS:
+    if command in JOIN_WORDS:
         return ALREADY_REGISTERED_TEXT
 
-    if command in access.ADMIN_COMMANDS:
+    if command in ADMIN_COMMANDS:
         if user.get("role") != "admin":
             return UNKNOWN_COMMAND_TEXT
-        return access.ADMIN_COMMANDS[command](supabase, user, wamid, rest)
+        return ADMIN_COMMANDS[command](supabase, user, wamid, rest)
 
     if command in ("menu", "help", "bantuan"):
         return _menu_reply(

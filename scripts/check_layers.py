@@ -52,12 +52,11 @@ LAYERS: dict[str, int] = {
     "app.conversation": 6,
     "app.webhook": 7,
     "app.main": 8,
-    "access": 5,
     "main": 8,
 }
 
 # Packages that must not build queries.
-QUERY_FREE = ("access", "app.access")
+QUERY_FREE = ("app.access",)
 
 
 def _discover() -> list[Path]:
