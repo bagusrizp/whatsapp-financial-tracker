@@ -52,8 +52,6 @@ LAYERS: dict[str, int] = {
     "app.conversation": 6,
     "app.webhook": 7,
     "app.main": 8,
-    "config": 0,
-    "parser": 2,
     "ledger": 3,
     "handlers": 4,
     "access": 5,

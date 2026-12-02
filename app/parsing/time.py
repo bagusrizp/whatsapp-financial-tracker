@@ -1,78 +1,22 @@
-"""
-Message parsing: amount extraction, category matching, and time filters.
-Pockets are per-user data. Their matching lives in Ledger.
-"""
+"""Report time windows, month names, and the Jakarta timezone."""
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
-from app.taxonomy.categories import EXPENSE_MAP, INCOME_MAP
-from config import WATZ, MONTH_NAMES
+# --- Timezone ---
+WATZ = ZoneInfo("Asia/Jakarta")
 
-# --- Amount parsing ---
-# A dotted group of three digits is a thousands separator: 5.000.000 → 5000000.
-# A dot with one or two digits stays a decimal: 50000.00 → 50000.
-AMOUNT_RE = re.compile(
-    r"(?<![\d.])"
-    r"(\d{1,3}(?:\.\d{3})+|\d+(?:\.\d+)?)"
-    r"\s*(rb|k|jt|m)?\b",
-    re.IGNORECASE,
-)
-AMOUNT_MULTIPLIERS = {"rb": 1_000, "k": 1_000, "jt": 1_000_000, "m": 1_000_000}
-THOUSANDS_RE = re.compile(r"\d{1,3}(?:\.\d{3})+")
-
-
-def _parse_number(raw: str) -> float:
-    """Read `5.000.000` as 5000000 and `50000.00` as 50000."""
-    if THOUSANDS_RE.fullmatch(raw):
-        return float(raw.replace(".", ""))
-    return float(raw)
-
-
-def extract_amount(text: str) -> tuple[int | None, str]:
-    """Pull the first amount from text.  Returns (amount, remaining_text)."""
-    match = AMOUNT_RE.search(text)
-    if match is None:
-        return None, text
-
-    suffix = (match.group(2) or "").lower()
-    multiplier = AMOUNT_MULTIPLIERS.get(suffix, 1)
-    value = int(_parse_number(match.group(1)) * multiplier)
-    rest = (text[: match.start()] + " " + text[match.end():]).strip()
-    rest = re.sub(r"\s+", " ", rest)
-    return value, rest
-
-
-def match_alias(text: str, alias_map: dict[str, str]) -> tuple[str | None, str]:
-    """Find the first word in text that matches an alias (exact or prefix).
-    Returns (canonical_name, text_with_word_removed)."""
-    words = text.split()
-    for index, word in enumerate(words):
-        lowered = word.lower().rstrip(",.!?")
-        if lowered in alias_map:
-            rest = " ".join(words[:index] + words[index + 1:])
-            return alias_map[lowered], rest
-        # prefix match: "makan" ↔ "makanan"
-        for alias, canonical in alias_map.items():
-            if alias.startswith(lowered) or lowered.startswith(alias):
-                rest = " ".join(words[:index] + words[index + 1:])
-                return canonical, rest
-    return None, text
-
-
-def match_expense_category(text: str) -> tuple[str | None, str]:
-    """Match an expense category alias in text."""
-    return match_alias(text, EXPENSE_MAP)
-
-
-def match_income_category(text: str) -> tuple[str | None, str]:
-    """Match an income source alias in text."""
-    return match_alias(text, INCOME_MAP)
-
-
-def format_rupiah(n) -> str:
-    """Format a rupiah amount: 1234567 → '1.234.567'."""
-    return f"{int(n):,}".replace(",", ".")
+# --- Month name lookup (for report time filters) ---
+MONTH_NAMES: dict[str, int] = {
+    "januari": 1, "februari": 2, "maret": 3, "april": 4,
+    "mei": 5, "juni": 6, "juli": 7, "agustus": 8,
+    "september": 9, "oktober": 10, "november": 11, "desember": 12,
+    "january": 1, "february": 2, "march": 3,
+    "june": 6, "july": 7, "august": 8, "october": 10,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 
 
 @dataclass(frozen=True)
