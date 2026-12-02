@@ -1,8 +1,8 @@
 """
 Access gate: invite redemption, stranger limits, and owner commands.
 
-The users table is owned by db.py. The invites and sender_state tables are
-owned here. Transactions and pockets are reached through Ledger.
+The users, invites, and sender_state tables are reached through app.db.
+Transactions and pockets are reached through Ledger. No raw queries live here.
 """
 import calendar
 import hashlib
@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 from supabase import Client
 
-import db
+from app.db import invites, sender_state
+from app.db import users
 from app.texts.common import (
     ALREADY_REGISTERED_TEXT, INVALID_CODE_TEXT, REFUSAL_TEXT,
 )
@@ -122,14 +123,7 @@ def _expiry(life: str) -> datetime | None:
 
 def _sender_state(supabase: Client, number: str) -> dict | None:
     """Return the sender_state row for a number, or None."""
-    rows = (
-        supabase.table("sender_state")
-        .select("*")
-        .eq("whatsapp_number", number)
-        .limit(1)
-        .execute()
-    )
-    return rows.data[0] if rows.data else None
+    return sender_state.get(supabase, number)
 
 
 def _is_blocked(row: dict | None) -> bool:
@@ -151,13 +145,7 @@ def stranger_reply(supabase: Client, number: str) -> str | None:
         return None
 
     since = (_now() - BANNER_WINDOW).isoformat()
-    recent = (
-        supabase.table("sender_state")
-        .select("whatsapp_number", count="exact")
-        .gte("banner_sent_at", since)
-        .execute()
-    )
-    count = recent.count if recent.count is not None else len(recent.data)
+    count = sender_state.count_banner_since(supabase, since)
     if count >= BANNER_CAP:
         if not _banner_cap_warned:
             print("[WARN] unknown-reply cap reached")
@@ -166,17 +154,10 @@ def stranger_reply(supabase: Client, number: str) -> str | None:
 
     now_iso = _now().isoformat()
     if row:
-        (
-            supabase.table("sender_state")
-            .update({"banner_sent_at": now_iso})
-            .eq("whatsapp_number", number)
-            .execute()
-        )
+        sender_state.update(supabase, number, {"banner_sent_at": now_iso})
     else:
-        (
-            supabase.table("sender_state")
-            .insert({"whatsapp_number": number, "banner_sent_at": now_iso})
-            .execute()
+        sender_state.insert(
+            supabase, {"whatsapp_number": number, "banner_sent_at": now_iso}
         )
     return REFUSAL_TEXT
 
@@ -187,14 +168,13 @@ def _record_failure(supabase: Client, number: str) -> None:
     row = _sender_state(supabase, number)
 
     if row is None:
-        (
-            supabase.table("sender_state")
-            .insert({
+        sender_state.insert(
+            supabase,
+            {
                 "whatsapp_number": number,
                 "join_failures": 1,
                 "window_start": now.isoformat(),
-            })
-            .execute()
+            },
         )
         return
 
@@ -213,22 +193,12 @@ def _record_failure(supabase: Client, number: str) -> None:
     if failures >= FAILURE_LIMIT:
         values["blocked_until"] = (now + BLOCK_DURATION).isoformat()
 
-    (
-        supabase.table("sender_state")
-        .update(values)
-        .eq("whatsapp_number", number)
-        .execute()
-    )
+    sender_state.update(supabase, number, values)
 
 
 def _clear_sender_state(supabase: Client, number: str) -> None:
     """Delete the sender_state row after a successful join."""
-    (
-        supabase.table("sender_state")
-        .delete()
-        .eq("whatsapp_number", number)
-        .execute()
-    )
+    sender_state.delete(supabase, number)
 
 
 # ---------------------------------------------------------------------------
@@ -253,18 +223,11 @@ def join(supabase: Client, number: str, text: str) -> str | None:
     if len(parts) > 1:
         name = " ".join(parts[1].split())[:60] or None
 
-    rows = (
-        supabase.table("invites")
-        .select("*")
-        .eq("code_hash", _hash_code(code))
-        .limit(1)
-        .execute()
-    )
-    if not rows.data:
+    invite = invites.find_by_hash(supabase, _hash_code(code))
+    if invite is None:
         _record_failure(supabase, number)
         return INVALID_CODE_TEXT
 
-    invite = rows.data[0]
     if invite.get("used_by") or invite.get("revoked_at"):
         _record_failure(supabase, number)
         return INVALID_CODE_TEXT
@@ -275,23 +238,17 @@ def join(supabase: Client, number: str, text: str) -> str | None:
         return INVALID_CODE_TEXT
 
     try:
-        user = db.create_user(supabase, number, name)
+        user = users.create_user(supabase, number, name)
     except Exception as exc:
         if getattr(exc, "code", None) == "23505":
             return ALREADY_REGISTERED_TEXT
         raise
 
-    consumed = (
-        supabase.table("invites")
-        .update({"used_by": user["id"], "used_at": _now().isoformat()})
-        .eq("id", invite["id"])
-        .is_("used_by", "null")
-        .is_("revoked_at", "null")
-        .select("id")
-        .execute()
+    consumed = invites.consume(
+        supabase, invite["id"], user["id"], _now().isoformat()
     )
-    if not consumed.data:
-        db.delete_user(supabase, user["id"])
+    if not consumed:
+        users.delete_user(supabase, user["id"])
         _record_failure(supabase, number)
         return INVALID_CODE_TEXT
 
@@ -306,7 +263,7 @@ def join(supabase: Client, number: str, text: str) -> str | None:
 
 def _admin_count(supabase: Client) -> int:
     """Return the number of admin users."""
-    return sum(1 for user in db.list_users(supabase) if user["role"] == "admin")
+    return sum(1 for user in users.list_users(supabase) if user["role"] == "admin")
 
 
 def _find_by_number(supabase: Client, raw: str) -> tuple[dict | None, str | None]:
@@ -317,7 +274,7 @@ def _find_by_number(supabase: Client, raw: str) -> tuple[dict | None, str | None
     number = _parse_e164(parts[0])
     if number is None:
         return None, "Use E.164: `+6281234567890`"
-    user = db.find_user(supabase, number)
+    user = users.find_user(supabase, number)
     if user is None:
         return None, "No such User."
     return user, None
@@ -343,15 +300,12 @@ def invite_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
     for _ in range(5):
         candidate = _generate_code()
         try:
-            (
-                supabase.table("invites")
-                .insert({
-                    "code_hash": _hash_code(candidate),
-                    "label": label,
-                    "created_by": user["id"],
-                    "expires_at": expires_at.isoformat() if expires_at else None,
-                })
-                .execute()
+            invites.create(
+                supabase,
+                _hash_code(candidate),
+                label,
+                user["id"],
+                expires_at.isoformat() if expires_at else None,
             )
             code = candidate
             break
@@ -373,49 +327,29 @@ def revoke_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
     if not code:
         return "Usage: `revoke <CODE>`"
 
-    rows = (
-        supabase.table("invites")
-        .select("*")
-        .eq("code_hash", _hash_code(code))
-        .limit(1)
-        .execute()
-    )
-    if not rows.data:
+    invite = invites.find_by_hash(supabase, _hash_code(code))
+    if invite is None:
         return INVALID_CODE_TEXT
 
-    invite = rows.data[0]
     if invite.get("used_by"):
         return "That code is already used."
     if invite.get("revoked_at"):
         return INVALID_CODE_TEXT
 
-    updated = (
-        supabase.table("invites")
-        .update({"revoked_at": _now().isoformat()})
-        .eq("id", invite["id"])
-        .is_("used_by", "null")
-        .is_("revoked_at", "null")
-        .select("id")
-        .execute()
-    )
-    if not updated.data:
+    updated = invites.revoke(supabase, invite["id"], _now().isoformat())
+    if not updated:
         return INVALID_CODE_TEXT
     return "Code revoked."
 
 
 def codes_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
     """List invites without their plain codes."""
-    rows = (
-        supabase.table("invites")
-        .select("label, expires_at, used_by, revoked_at")
-        .order("created_at", desc=True)
-        .execute()
-    )
-    if not rows.data:
+    rows = invites.list_all(supabase)
+    if not rows:
         return "No invite codes."
 
     lines = []
-    for invite in rows.data:
+    for invite in rows:
         expires_at = _parse_dt(invite.get("expires_at"))
         if invite.get("revoked_at"):
             status = "revoked"
@@ -432,7 +366,7 @@ def codes_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
 
 def users_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
     """List users with state. Never show balances."""
-    rows = db.list_users(supabase)
+    rows = users.list_users(supabase)
     if not rows:
         return "No users."
 
@@ -467,7 +401,7 @@ def disable_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
         return f"Already disabled since {_date(disabled_at)}."
 
     now = _now()
-    db.update_user(
+    users.update_user(
         supabase,
         target["id"],
         {"disabled_at": now.isoformat(), "disabled_reason": "owner"},
@@ -488,7 +422,7 @@ def enable_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
     if not target.get("disabled_at"):
         return "That user is already active."
 
-    db.update_user(
+    users.update_user(
         supabase,
         target["id"],
         {"disabled_at": None, "disabled_reason": None},
@@ -498,21 +432,9 @@ def enable_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
 
 def _invite_ids(supabase: Client, user_id: str) -> list[str]:
     """Return every invite id this user created or used."""
-    created = (
-        supabase.table("invites")
-        .select("id")
-        .eq("created_by", user_id)
-        .execute()
-    )
-    used = (
-        supabase.table("invites")
-        .select("id")
-        .eq("used_by", user_id)
-        .execute()
-    )
-    return sorted({
-        row["id"] for row in (created.data or []) + (used.data or [])
-    })
+    created = invites.list_created(supabase, user_id)
+    used = invites.list_used(supabase, user_id)
+    return sorted(set(created) | set(used))
 
 
 def _preview_counts(supabase: Client, user: dict) -> tuple[int, int, int]:
@@ -533,20 +455,10 @@ def _erase_user(supabase: Client, user: dict) -> tuple[int, int, int]:
 
     invite_ids = _invite_ids(supabase, user["id"])
     if invite_ids:
-        (
-            supabase.table("invites")
-            .delete()
-            .in_("id", invite_ids)
-            .execute()
-        )
+        invites.delete_many(supabase, invite_ids)
 
-    (
-        supabase.table("sender_state")
-        .delete()
-        .eq("whatsapp_number", user["whatsapp_number"])
-        .execute()
-    )
-    db.delete_user(supabase, user["id"])
+    sender_state.delete(supabase, user["whatsapp_number"])
+    users.delete_user(supabase, user["id"])
     return transactions, pockets, len(invite_ids)
 
 
@@ -593,10 +505,10 @@ def remove_cmd(supabase: Client, user: dict, wamid: str, text: str) -> str:
 def purge(supabase: Client) -> list[str]:
     """Erase every disabled non-admin user older than two months."""
     cutoff = _add_months(_now(), -PURGE_AGE_MONTHS)
-    users = db.disabled_users_before(supabase, cutoff.isoformat())
+    people = users.disabled_users_before(supabase, cutoff.isoformat())
     purged: list[str] = []
 
-    for person in users:
+    for person in people:
         if person["role"] == "admin":
             print("[INFO] purge skip=admin")
             continue

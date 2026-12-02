@@ -8,11 +8,11 @@ A flat file that will split into several target packages is mapped to the
 lowest layer it will occupy. Its imports must be legal for every layer it
 belongs to, so a violation names a split the migration must make.
 
-Raw Supabase queries in `access` are reported as warnings. The access
+Raw Supabase queries in an access package are a violation. The access
 package must stay a flow-and-authorization layer.
 
 Run: python scripts/check_layers.py
-Exit code 1 when a layer violation exists.
+Exit code 1 when a layer violation or a raw access query exists.
 """
 from __future__ import annotations
 
@@ -53,7 +53,6 @@ LAYERS: dict[str, int] = {
     "app.webhook": 7,
     "app.main": 8,
     "config": 0,
-    "db": 1,
     "parser": 2,
     "ledger": 3,
     "handlers": 4,
@@ -62,7 +61,7 @@ LAYERS: dict[str, int] = {
 }
 
 # Packages that must not build queries.
-QUERY_FREE = ("access",)
+QUERY_FREE = ("access", "app.access")
 
 
 def _discover() -> list[Path]:
@@ -198,12 +197,12 @@ def main() -> int:
     if query_sites:
         print(
             f"\nRaw Supabase queries in a query-free package: "
-            f"{len(query_sites)} (warning)"
+            f"{len(query_sites)} (violation)"
         )
         for rel, line, table in query_sites:
             print(f"  {rel}:{line}  {table or '?'}")
 
-    return 1 if violations else 0
+    return 1 if violations or query_sites else 0
 
 
 if __name__ == "__main__":

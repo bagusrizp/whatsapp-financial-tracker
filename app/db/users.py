@@ -1,17 +1,5 @@
-"""
-Supabase client factory and identity lookups.
-
-The users table and the global WAMID dedupe live here. Transaction queries
-live in ledger.py.
-"""
-import os
-
-from supabase import create_client, Client
-
-
-def get_supabase() -> Client:
-    """Create a Supabase client from environment variables."""
-    return create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
+"""Identity lookups and updates for the users table."""
+from supabase import Client
 
 
 def find_user(supabase: Client, whatsapp_number: str) -> dict | None:
@@ -78,15 +66,3 @@ def update_user(supabase: Client, user_id: str, values: dict) -> None:
 def delete_user(supabase: Client, user_id: str) -> None:
     """Delete one user row. Callers delete child rows first."""
     supabase.table("users").delete().eq("id", user_id).execute()
-
-
-def message_seen(supabase: Client, wamid: str) -> bool:
-    """Return True when a transaction already stores this WAMID."""
-    rows = (
-        supabase.table("transactions")
-        .select("id")
-        .eq("wamid", wamid)
-        .limit(1)
-        .execute()
-    )
-    return bool(rows.data)

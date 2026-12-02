@@ -9,7 +9,7 @@ from datetime import datetime
 from supabase import Client
 
 import access
-import db
+from app.db import users
 from app.pockets.rules import MAX_POCKETS, NAME_RE
 from app.taxonomy.categories import EXPENSE_ALIASES, INCOME_ALIASES
 from app.texts.common import (
@@ -528,7 +528,7 @@ async def process_message(
     command = parts[0].lower() if parts else ""
     rest = parts[1] if len(parts) > 1 else ""
 
-    user = db.find_user(supabase, whatsapp_number)
+    user = users.find_user(supabase, whatsapp_number)
 
     if user is None:
         if command in access.JOIN_WORDS:

@@ -11,10 +11,10 @@ from fastapi import FastAPI, Request, Query, HTTPException
 from fastapi.responses import PlainTextResponse, Response
 
 import access
-import db
-from db import get_supabase
-from handlers import command_word, process_message
+from app.db.client import get_supabase
+from app.ledger.store import message_seen
 from app.transport.whatsapp import send_message
+from handlers import command_word, process_message
 
 app = FastAPI()
 
@@ -82,7 +82,7 @@ async def webhook_post(request: Request):
                 command = command_word(body)
 
                 try:
-                    if db.message_seen(supabase, wamid):
+                    if message_seen(supabase, wamid):
                         continue
 
                     reply = await process_message(
