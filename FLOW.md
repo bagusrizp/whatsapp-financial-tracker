@@ -5,18 +5,22 @@ Use this document to understand how the system works.
 
 ## Modules
 
-The system has 8 modules.
+The system has 11 packages under `app/`, plus the entrypoint `app/main.py`.
 
 | Module | Purpose |
 |---|---|
-| `main.py` | Webhook entry point, purge route, safe logs. It receives messages from Meta. |
-| `handlers.py` | Normal command handlers and the dispatcher. They execute the commands. |
-| `access.py` | Access gate, invite codes, stranger limits, owner commands, purge. |
-| `ledger.py` | Owner-scoped transaction and pocket queries. |
-| `parser.py` | Text parsing. It extracts the amount, the category, and the time. |
-| `db.py` | Client factory, user lookups, and the global WAMID check. |
-| `whatsapp.py` | Message sending. It sends replies to WhatsApp. |
-| `config.py` | Constants. It holds the categories, the aliases, the reply text, and the menu guides. |
+| `app/main.py` | FastAPI app assembly. It is the entrypoint `app.main:app`. |
+| `app/webhook/routes.py` | Webhook entry point, purge route, safe logs. It receives messages from Meta. |
+| `app/conversation/` | Gate dispatch and menu routing. It finds the command for the first word. |
+| `app/commands/` | Normal command handlers and the command table. They execute the commands. |
+| `app/access/` | Access gate, invite codes, stranger limits, owner commands, purge. |
+| `app/ledger/` | Owner-scoped transaction and pocket queries, and the global WAMID check. |
+| `app/parsing/` | Text parsing. It extracts the amount, the category, and the time. |
+| `app/db/` | Client factory, user lookups, and the invite and sender-state queries. |
+| `app/transport/` | Message sending. It sends replies to WhatsApp. |
+| `app/texts/` | Constants. It holds the reply text and the menu guides. |
+| `app/taxonomy/` | Constants. It holds the categories and the aliases. |
+| `app/pockets/` | Pocket and alias matching rules. It holds no client. |
 
 ## Use Case 1: Webhook Verification (GET)
 
@@ -162,8 +166,8 @@ The user sends `pocket`, `pocket add`, `pocket rename`, or `pocket remove`.
 Function flow:
 
 1. `handle_pocket()` reads the subcommand.
-2. If the subcommand is empty or `list`, it calls `_pocket_balances()`.
-3. `_pocket_balances()` reads `ledger.pockets()`.
+2. If the subcommand is empty or `list`, it calls `pocket_balances()`.
+3. `pocket_balances()` reads `ledger.pockets()`.
 4. With no pockets, it returns `You have no pockets yet. Make one with: pocket add travel`.
 5. With pockets, it returns one balance line for each pocket.
 6. For `add`, `_pocket_add()` validates the name and aliases.
@@ -232,7 +236,7 @@ Function flow:
 15. It calls `ledger.pocket_balance()` for each pocket.
 16. With no pockets, it prints the make-one hint.
 17. It calls `ledger.pocket_money()` for the cumulative pocket money.
-18. It calls `time_label()` to name the time range.
+18. It uses the label from `parse_time_filter()` to name the time range.
 19. It returns the report text.
 
 The report order is fixed: time words, kind word, pocket, pocket money, expense category, income category, full report.
@@ -312,12 +316,12 @@ Function flow:
 1. `purge_task()` reads the `X-Purge-Token` header.
 2. It compares the header to `PURGE_TOKEN` with `hmac.compare_digest()`.
 3. A missing or wrong token returns error 403.
-4. `access.purge()` computes the cutoff two calendar months ago.
-5. `db.disabled_users_before()` reads the disabled users older than the cutoff.
+4. `purge()` computes the cutoff two calendar months ago.
+5. `disabled_users_before()` reads the disabled users older than the cutoff.
 6. An Admin row is skipped with `[INFO] purge skip=admin`.
 7. Each other user goes through `_erase_user()`.
 8. A failure prints one safe `[ERROR]` line and the loop continues.
-9. `access.purge()` prints `[INFO] purge run=<n> purged=<n>`.
+9. `purge()` prints `[INFO] purge run=<n> purged=<n>`.
 10. The route returns `{"purged": <n>, "numbers": ["+628..."]}`.
 
 ## Parser Functions
@@ -336,7 +340,7 @@ It returns the canonical name and the remaining text.
 `parse_time_filter()` finds a time range in the text.
 It returns the start, the end, and the remaining text.
 
-`time_label()` makes a human-readable name for a time range.
+`parse_time_filter()` also returns a label that names the time range.
 
 ## Database Functions
 
@@ -353,8 +357,6 @@ It returns the start, the end, and the remaining text.
 `update_user()` changes one User row.
 
 `delete_user()` deletes one User row after its children are gone.
-
-`message_seen()` checks the global WAMID.
 
 ## Ledger Functions
 
@@ -380,6 +382,8 @@ It returns the start, the end, and the remaining text.
 
 `Ledger.reset()` deletes the caller's transactions.
 
+`message_seen()` checks the global WAMID. It lives next to the Ledger, in `app/ledger`.
+
 ## WhatsApp Functions
 
 `_headers()` returns the authorization headers for the Graph API.
@@ -389,7 +393,7 @@ It does not raise errors.
 It prints status, code, subcode, and fbtrace on failure.
 It never prints the body or the recipient.
 
-## Config Functions
+## Taxonomy Functions
 
 `_build_reverse_map()` builds the alias-to-canonical map at import time.
 It runs for the expense map and the income map.
