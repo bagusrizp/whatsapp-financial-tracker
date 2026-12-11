@@ -1,0 +1,157 @@
+name: Cloud Run Docker CI/CD
+
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_REGION: asia-southeast2 # e.g., asia-southeast2 (Jakarta) or us-central1
+  AR_REPO: app-images
+  SERVICE_NAME: my-service
+
+jobs:
+  # 1. Run tests, linting, and verify the Dockerfile builds on every PR and push
+  test-and-verify:
+    name: Test & Verify Container Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up runtime & run tests
+        run: |
+          echo "Run your unit tests and linter here (e.g., npm ci && npm test)"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify Docker image builds (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: ci-verify:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 2. Build once, tag with immutable commit SHA + stage alias, and push to Artifact Registry
+  build-and-push:
+    name: Build & Push to Artifact Registry
+    needs: test-and-verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Required for GCP Workload Identity Federation
+    outputs:
+      image_uri: ${{ steps.prep.outputs.image_uri }}
+      sha_tag: ${{ steps.prep.outputs.sha_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute immutable SHA tag and image URI
+        id: prep
+        run: |
+          SHORT_SHA=$(git rev-parse --short=7 "${{ github.sha }}")
+          SHA_TAG="sha-${SHORT_SHA}"
+          if [ "${{ github.ref_name }}" = "main" ]; then
+            STAGE_TAG="prod"
+          else
+            STAGE_TAG="staging"
+          fi
+          REGISTRY_BASE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}"
+          echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
+          echo "stage_tag=${STAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "registry_base=${REGISTRY_BASE}" >> "$GITHUB_OUTPUT"
+          echo "image_uri=${REGISTRY_BASE}:${SHA_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ steps.prep.outputs.registry_base }}:${{ steps.prep.outputs.sha_tag }}
+            ${{ steps.prep.outputs.registry_base }}:${{ steps.prep.outputs.stage_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 3. Deploy to Cloud Run Staging (triggered only on pushes to `staging`)
+  deploy-staging:
+    name: Deploy to Cloud Run (Staging)
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref_name == 'staging'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: staging
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy to Cloud Run (Staging)
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}-staging
+          region: ${{ env.GCP_REGION }}
+          image: ${{ needs.build-and-push.outputs.image_uri }}
+          flags: |
+            --set-env-vars=APP_STAGE=staging
+            --min-instances=0
+            --max-instances=2
+
+  # 4. Deploy to Cloud Run Production (triggered only on pushes to `main`)
+  deploy-production:
+    name: Deploy to Cloud Run (Production)
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy to Cloud Run (Production)
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}-prod
+          region: ${{ env.GCP_REGION }}
+          image: ${{ needs.build-and-push.outputs.image_uri }}
+          flags: |
+            --set-env-vars=APP_STAGE=prod
+            --min-instances=1
+            --max-instances=10

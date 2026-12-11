@@ -5,22 +5,8 @@ Use this document to understand how the system works.
 
 ## Modules
 
-The system has 11 packages under `app/`, plus the entrypoint `app/main.py`.
-
-| Module | Purpose |
-|---|---|
-| `app/main.py` | FastAPI app assembly. It is the entrypoint `app.main:app`. |
-| `app/webhook/routes.py` | Webhook entry point, purge route, safe logs. It receives messages from Meta. |
-| `app/conversation/` | Gate dispatch and menu routing. It finds the command for the first word. |
-| `app/commands/` | Normal command handlers and the command table. They execute the commands. |
-| `app/access/` | Access gate, invite codes, stranger limits, owner commands, purge. |
-| `app/ledger/` | Owner-scoped transaction and pocket queries, and the global WAMID check. |
-| `app/parsing/` | Text parsing. It extracts the amount, the category, and the time. |
-| `app/db/` | Client factory, user lookups, and the invite and sender-state queries. |
-| `app/transport/` | Message sending. It sends replies to WhatsApp. |
-| `app/texts/` | Constants. It holds the reply text and the menu guides. |
-| `app/taxonomy/` | Constants. It holds the categories and the aliases. |
-| `app/pockets/` | Pocket and alias matching rules. It holds no client. |
+Module map: see `docs/architecture.md` (Package layout) and `AGENTS.md`
+(Project map).
 
 ## Use Case 1: Webhook Verification (GET)
 
@@ -239,7 +225,7 @@ Function flow:
 18. It uses the label from `parse_time_filter()` to name the time range.
 19. It returns the report text.
 
-The report order is fixed: time words, kind word, pocket, pocket money, expense category, income category, full report.
+> Report precedence moved to `PRODUCT.md`.
 
 ### Report sub-functions
 
@@ -285,9 +271,7 @@ Function flow:
 
 ## Use Case 14: Owner Commands
 
-The owner sends `invite`, `revoke`, `codes`, `users`, `disable`, `enable`, or `remove`.
-
-Function flow:
+The owner sends an admin command. Function flow:
 
 1. `process_message()` checks `ADMIN_COMMANDS`.
 2. It checks `user["role"] == "admin"`.
@@ -395,6 +379,5 @@ It never prints the body or the recipient.
 
 ## Taxonomy Functions
 
-`_build_reverse_map()` builds the alias-to-canonical map at import time.
+`app.taxonomy.categories._build_reverse_map()` builds the alias-to-canonical map at import time.
 It runs for the expense map and the income map.
-Pockets are not constants.

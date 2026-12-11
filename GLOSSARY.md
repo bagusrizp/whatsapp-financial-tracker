@@ -1,66 +1,66 @@
 # Financial chatbot
 
-Invite-only multi-user WhatsApp cashflow tracker. Each approved WhatsApp number
-is one person with one private ledger.
+This glossary defines the domain terms for the product in `PRODUCT.md`.
 
 ## Language
 
 ### Access
 
 **User**:
-An approved WhatsApp number with its own private ledger. The number is kept in
-Meta's digits-only form.
+An approved WhatsApp number in Meta's digits-only format with its own private ledger.
 _Avoid_: account, member, customer
 
 **Admin**:
-The one user who holds the admin role — the owner. Creates and revokes invite
-codes, lists users, disables and enables users, and removes users. Never sees
-another user's balances; a normal user who types an admin word receives the
-unknown-command reply.
-_Avoid_: superuser, root, moderator
+The role that manages invite codes and users without seeing other users' balances. A non-admin gets an unknown-command reply.
+_Avoid_: superuser, root, moderator, owner role
 
 **Invite code**:
-A single-use code that grants access. It has a label and an optional expiry
-(30 days, one month, one year, or forever). The plain code is shown once, in
-the reply that creates it; only a hash is kept. A successful join creates the
-user and consumes the code. Unknown, used, revoked, and expired codes receive
-the same failure reply.
+A labeled, single-use code with optional expiry (30 days, 1 month, 1 year, or forever) that is shown once at creation, stored as a hash, consumed on join, and gives one failure reply if invalid.
 _Avoid_: token, passcode, referral
 
 **Disabled user**:
-A user who keeps their data but receives the same refusal line as a stranger.
-The two-month clock starts when the flag is set; enable clears it. The daily
-purge erases a disabled non-admin user after two months. Not the same thing as
-a stranger blocked after repeated failed joins.
+A user whose data stays for two months while they receive a dedicated refusal line on every message until `enable` clears the timer or the daily purge erases non-admins.
 _Avoid_: banned, suspended, blocked
 
+**Stranger**:
+An unknown WhatsApp number that is not an approved User.
+_Avoid_: guest, outsider, anonymous
+
+**Sender state**:
+The record for one WhatsApp number: failed joins, the active block, and the last refusal time.
+_Avoid_: gate state, throttle record, banner
+
+**Refusal line**:
+One line sent to a stranger for the first message, or to a disabled user on every message.
+_Avoid_: banner, refusal text
+
+**Refusal cap**:
+At most 20 stranger refusal lines in 24 hours across all numbers. Disabled-user refusals do not count.
+_Avoid_: banner cap, rate limit
+
 **Purge**:
-The daily scheduled call that erases disabled non-admin users whose two-month
-clock has run. It skips every admin. A removed user loses every trace:
-transactions, pockets, invites they created or used, and their refusal record.
+A daily scheduled job that skips admins and erases all data (transactions, pockets, invites, and refusal records) for non-admin users disabled for two months.
 
 ### Money
 
 **Ledger**:
-The whole set of transactions one user owns, together with the savings pockets
-that user defines. Ledgers are isolated; no query reads across users.
+All transactions and savings pockets owned by one user, isolated from all other users.
 _Avoid_: book, account book
 
 **Transaction**:
-One financial record owned by one user: a type, an amount, a category or
-savings pocket, an optional description, and a timestamp. Everything
-financial is a transaction; balances are computed from transactions, never
-stored.
+One user-owned financial record (kind, amount, category or pocket, optional description, occurred time, and origin) from which all balances are calculated.
 _Avoid_: record, entry, item
 
+**Initial balance**:
+Money a user declares already inside a savings pocket at setup. It raises the pocket balance and never counts as pocket money.
+_Avoid_: starting amount, seed money, opening balance
+
 **Expense**:
-A transaction recording money spent, classified into one predefined expense
-category.
+A transaction that records money spent under one predefined expense category.
 _Avoid_: spend, outflow, debit, cost
 
 **Income**:
-A transaction recording money received, labelled with an income source
-category.
+A transaction that records money received under one predefined income source category.
 _Avoid_: earning, inflow, credit
 
 **Savings allocation**:
@@ -68,31 +68,31 @@ A transaction that moves money from income into a savings pocket.
 _Avoid_: deposit, top-up, transfer
 
 **Savings withdrawal**:
-A transaction that takes money out of a savings pocket.
+A transaction that moves money out of a savings pocket.
 _Avoid_: payout, draw
 
 **Pocket money**:
-One user's net spendable balance: income, minus savings allocations, minus
-expenses, plus savings withdrawals, across all time. Cumulative — never
-scoped to a month.
+A user's cumulative net spendable balance across all time: income minus allocations and expenses, plus withdrawals.
 _Avoid_: balance, available balance, cash on hand
 
 ### Classification and time
 
 **Category**:
-A predefined label for one expense type (food, transport, shopping) or income
-source (salary, freelance). Each category has one canonical English name and
-recognised aliases in English and Bahasa.
+A predefined expense type or income source with one canonical English name and English/Bahasa aliases.
 _Avoid_: tag, label, type
 
 **Savings pocket**:
-A named, tracked balance a user defines for themselves, with aliases they
-choose. Its name is the category on its savings transactions, and its balance
-is the allocations minus the withdrawals for that pocket. Pockets are mutable
-between months; a user may hold zero, and the cap is 20.
+A user-defined balance (0 to 20 per user) with custom aliases, calculated as its allocations minus its withdrawals.
 _Avoid_: bucket, envelope, fund, wallet, goal
 
 **Month**:
-The accounting period. A transaction belongs to the calendar month of its
-timestamp. No automatic transitions; a report filters by month on demand.
+The calendar month of a transaction's timestamp, used for on-demand report filtering without automatic transitions.
 _Avoid_: period, cycle
+
+**Report window**:
+The half-open time span a report reads, from its start to its end.
+_Avoid_: range, period, date filter
+
+**Alias**:
+A user word that resolves to one Category or Savings pocket.
+_Avoid_: synonym, keyword

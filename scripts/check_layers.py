@@ -1,14 +1,25 @@
 """Check the package layering rules of the finance bot.
 
+The repo holds two trees during the migration:
+
+- `app/`, the legacy package-by-feature tree. ADR 0001 records it.
+- `src/`, the target hexagonal tree. `docs/architecture.md` records it.
+
 A module may import only modules inside its own package, or modules in a
 package at a strictly lower layer. Each module is owned by the longest
 LAYERS prefix that matches its name.
 
-Raw Supabase queries in an access package are a violation. The access
-package must stay a flow-and-authorization layer.
+Two extra rules from `docs/architecture.md`:
+
+- `src.infra` does not import `src.core`. A lower layer number cannot express
+  this, so FORBIDDEN pairs hold it.
+- `src.core` does not import `fastapi` or `supabase`. BANNED_IMPORTS holds it.
+
+Raw Supabase queries in a query-free package are a violation. `app.access`
+must stay a flow-and-authorization layer. `src.core` must stay pure.
 
 Run: python scripts/check_layers.py
-Exit code 1 when a layer violation or a raw access query exists.
+Exit code 1 when a violation or a raw query exists.
 """
 from __future__ import annotations
 
@@ -34,6 +45,7 @@ SKIP_DIRS = {
 
 # Package -> layer. A module is owned by its longest matching prefix.
 LAYERS: dict[str, int] = {
+    # Legacy tree. Remove a row when its package moves.
     "app": 0,
     "app.texts": 0,
     "app.taxonomy": 0,
@@ -47,10 +59,33 @@ LAYERS: dict[str, int] = {
     "app.conversation": 6,
     "app.webhook": 7,
     "app.main": 8,
+    # Target tree. See ADR 0002.
+    "src": 0,
+    "src.utils": 0,
+    "src.core": 1,
+    "src.core.domain": 1,
+    "src.core.ports": 2,
+    "src.core.usecases": 3,
+    "src.infra": 3,
+    "src.adapters": 4,
+    "src.adapters.inbound": 4,
+    "src.adapters.outbound": 4,
+    "src.dependencies": 5,
+    "src.main": 6,
 }
 
+# (importer, imported) pairs that the layer numbers cannot forbid.
+FORBIDDEN: tuple[tuple[str, str], ...] = (
+    ("src.infra", "src.core"),
+)
+
+# (package, third-party modules it must not import).
+BANNED_IMPORTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("src.core", ("fastapi", "supabase")),
+)
+
 # Packages that must not build queries.
-QUERY_FREE = ("app.access",)
+QUERY_FREE = ("app.access", "src.core")
 
 
 def _discover() -> list[Path]:
@@ -80,6 +115,28 @@ def _owner(module: str) -> tuple[str, int] | None:
             if best is None or len(prefix) > len(best[0]):
                 best = (prefix, layer)
     return best
+
+
+def _within(package: str, prefix: str) -> bool:
+    """Return True when a package is the prefix or below it."""
+    return package == prefix or package.startswith(prefix + ".")
+
+
+def _is_forbidden(owner: str, dest: str) -> bool:
+    """Return True when the extra import rule rejects this edge."""
+    return any(
+        _within(owner, source) and _within(dest, target)
+        for source, target in FORBIDDEN
+    )
+
+
+def _is_banned(owner: str, target: str) -> bool:
+    """Return True when a package imports a banned third-party module."""
+    root = target.split(".")[0]
+    return any(
+        _within(owner, package) and root in modules
+        for package, modules in BANNED_IMPORTS
+    )
 
 
 def _imports(
@@ -130,7 +187,7 @@ def _table_calls(tree: ast.AST) -> list[tuple[int, str]]:
 
 def _is_query_free(package: str) -> bool:
     """Return True when the package must not build queries."""
-    return any(package == name or package.startswith(name + ".") for name in QUERY_FREE)
+    return any(_within(package, name) for name in QUERY_FREE)
 
 
 def main() -> int:
@@ -161,6 +218,10 @@ def main() -> int:
         rows.append((owner[1], rel, owner[0]))
 
         for target, line in _imports(module, tree, rel.name == "__init__.py"):
+            if _is_banned(owner[0], target):
+                violations.append(
+                    f"{rel}:{line} {owner[0]} imports banned '{target}'"
+                )
             dest = _owner(target)
             if dest is None:
                 if target.split(".")[0] in local_roots:
@@ -173,13 +234,27 @@ def main() -> int:
                     f"{rel}:{line} {owner[0]} (L{owner[1]}) imports "
                     f"{dest[0]} (L{dest[1]})"
                 )
+                continue
+            if _is_forbidden(owner[0], dest[0]):
+                violations.append(
+                    f"{rel}:{line} {owner[0]} may not import {dest[0]}"
+                )
 
         if _is_query_free(owner[0]):
             query_sites.extend((rel, line, table) for line, table in _table_calls(tree))
 
-    print(f"Layering check - {len(modules)} modules\n")
+    app_count = sum(1 for _, name in modules if _within(name, "app"))
+    src_count = sum(1 for _, name in modules if _within(name, "src"))
+
+    print(
+        f"Layering check - {len(modules)} modules "
+        f"(app {app_count}, src {src_count})\n"
+    )
     for layer, rel, package in sorted(rows, key=lambda row: (-row[0], str(row[1]))):
         print(f"  L{layer}  {rel}  ({package})")
+
+    if src_count == 0:
+        print("\n  src/ has no modules yet. The target table activates then.")
 
     print(f"\nLayer violations: {len(violations)}")
     for line in violations:

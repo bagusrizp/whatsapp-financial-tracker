@@ -1,6 +1,6 @@
 # Package-by-feature app with enforced layers
 
-**Status**: accepted, 2026-12-03
+**Status**: superseded by [ADR 0002](0002-domain-model-and-target-layout.md), 2026-12-10
 
 ## Context
 
