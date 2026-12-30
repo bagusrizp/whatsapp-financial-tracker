@@ -1,6 +1,6 @@
 # Package-by-feature app with enforced layers
 
-**Status**: superseded by [ADR 0002](0002-domain-model-and-target-layout.md), 2026-12-10
+**Status**: superseded by [ADR 0002](0002-hexagonal-src-migration.md), 2026-12-10
 
 ## Context
 

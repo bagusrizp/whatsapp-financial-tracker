@@ -18,6 +18,9 @@ stage, no preview environment, and no per-branch environment.
 - Local and production share one Supabase project. Local end-to-end tests
   write real rows. Use the owner number, keep the test small, and delete the
   test rows.
+- [ADR 0009](decisions/0009-cutover-characterization.md) uses a disposable local
+  Supabase database with synthetic data for the cutover harness. This
+  database exists only for the automated run.
 - Do not create a staging database, a staging Cloud Run service, or a second
   Supabase project without a new decision.
 - Cloud Run allows unauthenticated invocations. Meta and Cloud Scheduler do
@@ -78,9 +81,8 @@ gcloud builds submit --tag gcr.io/<GCP_PROJECT_ID>/finance-bot
 
 - The Dockerfile uses `python:3.12-slim`, installs `requirements.txt`, copies
   `app/`, and starts `uvicorn app.main:app` on `0.0.0.0:8080`.
-- The image does not contain `scripts/`, `docs/`, `assets/`, `.env`, the
-  design records, or the migrations. The layer check never runs in
-  production.
+- The image excludes `scripts/`, `docs/`, `assets/`, `supabase/`, and `.env`.
+  The layer check never runs in production.
 - The runbook uses Container Registry (`gcr.io`), not Artifact Registry.
   Do not mix the two registries.
 - The runbook uses the mutable tag `finance-bot`. Record the Cloud Run
@@ -129,7 +131,7 @@ For the existing live project:
 
 1. Record the transaction count, the `[initial balance]` count, and the
    `report all` reply.
-2. Run `assets/migrations/0001-users-and-ownership.sql` **STEP 1**. Type the
+2. Run `supabase/migrations/0001-users-and-ownership.sql` **STEP 1**. Type the
    owner number in the SQL Editor. Never save it in a tracked file.
 3. Run `0002-access-gate.sql`.
 4. Run `0003-owner-pockets.sql`.
@@ -138,11 +140,11 @@ For the existing live project:
 7. After the deploy serves for some minutes, run `0001` **STEP 3**.
 8. Run the verification checks in `DEPLOY.md` section A2.
 
-For a new project, run `assets/schema.sql` once, then insert the owner row
-manually. Do not run `assets/schema.sql` on the existing live project.
+For a new project, run `supabase/schema.sql` once, then insert the owner row
+manually. Do not run `supabase/schema.sql` on the existing live project.
 
-- `assets/schema.sql` is the target state, not a script.
-- `assets/migrations/` is excluded from Git. Keep the SQL files on the
+- `supabase/schema.sql` creates the tables for a new project.
+- `supabase/migrations/` is excluded from Git. Keep the SQL files on the
   deployment machine.
 - Never edit an applied migration. Append the next number.
 - Use expand-and-contract for a live table: add a nullable column, backfill,
@@ -241,6 +243,10 @@ The current promotion path is:
 
 ## Release gates
 
+For the [ADR 0009 cutover](decisions/0009-cutover-characterization.md), pass the
+characterization harness at each migration phase and pass the local route
+checks before deployment.
+
 Before a production deploy, confirm:
 
 - `python scripts/check_layers.py` exits 0. The current baseline is 49
@@ -265,6 +271,11 @@ The runbook records the migration baseline before step 1: transaction count,
 an old number.
 
 ## Post-release checks
+
+For the [ADR 0009 cutover](decisions/0009-cutover-characterization.md), send `menu`
+from the owner phone and confirm the admin menu. For this cutover, that
+fulfills the WhatsApp checks below. Use the remaining post-release checks
+for the deployed service.
 
 - Open the Cloud Run URL plus `/docs`. Confirm the three routes.
 - Send `menu` from the owner phone. The Cloud Run revision must answer.
@@ -343,7 +354,7 @@ The database rollback follows the migration that changed it.
 - The image copies only `app/` and `requirements.txt`. The layer check and the
   design records stay on the developer machine.
 - Keep `.env.example` in sync with the seven variables.
-- Do not run `assets/schema.sql` on the existing project.
+- Do not run `supabase/schema.sql` on the existing project.
 
 ## Sources
 
@@ -351,7 +362,7 @@ The database rollback follows the migration that changed it.
 - `docs/architecture.md` for the service topology and package boundaries.
 - `docs/rules/backend.md` for runtime, logging, and configuration rules.
 - `PRODUCT.md` for the deployment constraints and the two-stage runtime.
-- `docs/adr/0001-package-by-feature-restructure.md` for the image and layer
+- `docs/decisions/0001-package-by-feature-restructure.md` for the image and layer
   decisions.
 
 The documentation index is `docs/README.md`.

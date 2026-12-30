@@ -1,6 +1,7 @@
 # The use case cut
 
 Status: accepted, 2026-12-11. Resolves issue #3. Amends ADR 0002.
+Amended by [ADR 0004](0004-port-contracts.md).
 
 ## Context
 

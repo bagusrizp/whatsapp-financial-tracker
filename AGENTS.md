@@ -17,7 +17,8 @@ webhook.
 |`app/`|Legacy tree. Holds the live FastAPI entrypoint and packages until each one moves to `src/`.|
 |`src/`|Target tree: `core/domain`, `core/ports`, `core/usecases`, `adapters/inbound`, `adapters/outbound`, `infra`, `dependencies`, `utils`, and `main.py`. See `docs/architecture.md` and ADR 0002.|
 |`scripts/check_layers.py`|Dual-root layer and raw-query check (`app/` legacy, `src/` target). Exits 1 on a violation.|
-| `assets/schema.sql` | Schema DDL, migrations, command reference, stylesheet. |
+| `supabase/` | Schema for new databases and local SQL migrations. |
+| `assets/` | Command reference and stylesheet. |
 | `docs/` | Architecture, backend rules, deployment policy, ADR, and the index. |
 | `PRODUCT.md` | Product definition, roles, access model, capabilities, and constraints. |
 | `GLOSSARY.md` | Canonical domain terms. |
@@ -81,12 +82,13 @@ webhook.
   verification.
 - `docs/deployment.md` defines deployment policy. `DEPLOY.md` holds the
   executable runbook.
-- `docs/adr/` holds accepted architecture decisions. `0002` is the current
-  record. `0001` is superseded.
+- `docs/decisions/` holds architecture decisions. Start with the migration
+  overview in ADR 0002. Follow its links to the records that own each rule.
+  ADR 0002 supersedes ADR 0001.
 - `PRODUCT.md` defines product behavior and constraints. `GLOSSARY.md`
   defines terms. `FLOW.md` records implemented flows.
 - `docs/README.md` is the documentation index and record format.
-- Code, `assets/schema.sql`, `assets/migrations/`, and the route definitions
+- Code, `supabase/schema.sql`, `supabase/migrations/`, and the route definitions
   are the source of truth for current behavior.
 
 If code, an accepted decision, and a document disagree, name the exact files

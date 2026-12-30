@@ -6,7 +6,7 @@ The structure below is the target layout. Do not reorganize unrelated existing c
 
 ## Core and adapters
 
-Separate business logic (`core/`) from external interfaces (`adapters/`). Inbound adapters receive external requests (such as HTTP webhooks from WhatsApp or Telegram) and call core use cases. Outbound adapters implement core port contracts to connect to external databases or services (such as Supabase or Google Sheets).
+Separate business logic (`core/`) from external interfaces (`adapters/`). Inbound adapters receive WhatsApp webhooks and scheduled purge requests. They call core use cases. Outbound adapters query Supabase and send replies through the WhatsApp Cloud API.
 
 Put feature code under `src/core/` and external implementations under `src/adapters/`:
 
@@ -43,7 +43,7 @@ src/
 
 * `adapters/outbound/` contains concrete implementations of outbound ports, such as database queries, ORM models, storage uploads, and external API calls.
 
-* `src/infra/` contains shared database engines/sessions, third-party SDK clients (such as Supabase or Google Sheets clients), and configuration (`Settings`). Initialize external clients in one shared place.
+* `src/infra/` initializes shared clients such as the Supabase client. The target `Settings` configuration also belongs here.
 
 * `src/dependencies/` contains FastAPI `Depends` providers that wire concrete outbound adapters into core use cases based on configuration.
 

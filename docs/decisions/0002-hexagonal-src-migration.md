@@ -1,9 +1,24 @@
-# Domain model and target hexagonal layout
+# Hexagonal migration to src/
 
 **Status**: accepted, 2026-12-10. Supersedes ADR 0001.
 **Revised**: 2026-12-11 for issue #3. The [revision](#revision-2026-12-11-issue-3)
 section overrides this record where they differ. ADR 0003 holds the use case
 cut.
+
+## Migration overview
+
+Move the WhatsApp webhook and scheduled purge from `app/` to `src/` one
+package at a time. Use the following decisions for implementation. Later
+amendments govern the subjects they change.
+
+| Subject | Decision and detail |
+|---|---|
+| Target tree | Put domain rules, ports, and use cases in `src/core/`. Use adapters for HTTP, WhatsApp, and Supabase. Wire them through dependencies and infrastructure. The [module map](0006-target-tree-and-module-map.md) assigns each legacy file a destination. |
+| Layer rule | Dependencies point inward. Keep domain rules pure and direct Supabase table calls in the outbound Supabase adapters. Check both trees while packages move. See the [import and query rules](0008-inward-dependency-check.md). |
+| Table ownership | The user, invite, and sender-state adapters each own their table. The ledger adapter owns `transactions` and `pockets`. It checks Source IDs globally and scopes other ledger operations to one owner. See [adapter ownership](0005-adapters-and-wiring.md#supabase-and-domain-ownership), [use cases](0003-use-case-cut.md), and [port contracts](0004-port-contracts.md). |
+| Toolchain | Adopt `pyproject.toml` and a committed `uv.lock`. Run pytest, mypy, and the layer check locally. Build the runtime dependencies with `uv sync --locked --no-dev`. See the [toolchain decision](https://github.com/bagusrizp/whatsapp-financial-tracker/issues/7). |
+| Startup settings | Keep the seven environment reads at their call sites for the entrypoint switch. In the second release, validate all seven at startup and inject settings into the components that need them. See [startup settings](0007-startup-settings.md). |
+| Migration cost | Capture the legacy replies and database effects on disposable local Supabase. Update callers and tests with each package move and repeat the comparison at each phase. Budget for two Cloud Run releases, each with its own checks and rollback point. See the [baseline procedure](0009-cutover-characterization.md) and [release order](0010-migration-release-order.md). |
 
 ## Context
 

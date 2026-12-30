@@ -18,14 +18,14 @@ Follow this document from top to bottom. Each section must be completed in order
 
 ### A2. Create the tables (existing project)
 
-This project is already live. Do not run `assets/schema.sql`; that file is the target state, not a script.
+This project is already live. Do not run `supabase/schema.sql`; that file creates the tables for a new project.
 
 Run these files in the Supabase **SQL Editor**, in order:
 
-1. `assets/migrations/0001-users-and-ownership.sql` **STEP 1** — replace `<owner digits>` with the owner's WhatsApp number in digits-only form (for example `6281234567890`). Never save the number in a file.
-2. `assets/migrations/0002-access-gate.sql`.
-3. `assets/migrations/0003-owner-pockets.sql`.
-4. `assets/migrations/0004-user-flag.sql`.
+1. `supabase/migrations/0001-users-and-ownership.sql` **STEP 1** — replace `<owner digits>` with the owner's WhatsApp number in digits-only form (for example `6281234567890`). Never save the number in a file.
+2. `supabase/migrations/0002-access-gate.sql`.
+3. `supabase/migrations/0003-owner-pockets.sql`.
+4. `supabase/migrations/0004-user-flag.sql`.
 
 Record the baseline immediately before step 1:
 
@@ -46,7 +46,7 @@ where user_id is null;
 alter table transactions alter column user_id set not null;
 ```
 
-For a brand-new project, run `assets/schema.sql` once, then insert the owner row yourself. The owner number never enters a tracked file.
+For a brand-new project, run `supabase/schema.sql` once, then insert the owner row yourself. The owner number never enters a tracked file.
 
 Verify:
 
@@ -346,4 +346,4 @@ The route returns `{"purged": 0, "numbers": []}` when no user is due.
 
 See `docs/architecture.md` (Package layout) and `AGENTS.md` (Project map).
 
-The image copies only `app/` and `requirements.txt`. `scripts/`, `docs/`, and `assets/` stay on the developer machine, so the layer check never runs in production.
+The image copies only `app/` and `requirements.txt`. `scripts/`, `docs/`, `assets/`, and `supabase/` stay outside the image, so the layer check never runs in production.

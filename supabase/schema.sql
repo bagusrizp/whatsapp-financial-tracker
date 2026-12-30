@@ -1,6 +1,6 @@
 -- Target state for the multi-user WhatsApp finance tracker.
 -- This file is the final shape, not a migration script.
--- Live changes run in order from assets/migrations/.
+-- Live changes run in order from supabase/migrations/.
 
 create table users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

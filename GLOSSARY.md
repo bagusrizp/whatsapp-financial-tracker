@@ -10,6 +10,10 @@ This glossary defines the domain terms for the product in `PRODUCT.md`.
 An approved WhatsApp number in Meta's digits-only format with its own private ledger.
 _Avoid_: account, member, customer
 
+**Owner**:
+The User whose data a row belongs to. Every owner-scoped read and write filters by the owner. A ledger port is opened for one owner.
+_Avoid_: account, member, tenant
+
 **Admin**:
 The role that manages invite codes and users without seeing other users' balances. A non-admin gets an unknown-command reply.
 _Avoid_: superuser, root, moderator, owner role
@@ -29,6 +33,10 @@ _Avoid_: guest, outsider, anonymous
 **Sender state**:
 The record for one WhatsApp number: failed joins, the active block, and the last refusal time.
 _Avoid_: gate state, throttle record, banner
+
+**Source ID**:
+The WhatsApp message id used once as an idempotency key. The adapter supplies it. A duplicate source id is silently skipped for a transaction write. No domain rule reads it.
+_Avoid_: wamid, message id, dedupe key
 
 **Refusal line**:
 One line sent to a stranger for the first message, or to a disabled user on every message.

@@ -10,7 +10,7 @@ issues/
 learning-records/
 reference/
 .scratch/
-assets/migrations
+supabase/migrations
 .vscode/
 
 # Excluded files
